@@ -20,4 +20,23 @@ class NotifService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         listener?.invoke(sbn)
     }
+
+    fun markRead(sbn: StatusBarNotification) {
+        try {
+            val acts = sbn.notification.actions
+            if (acts != null) {
+                for (a in acts) {
+                    if (a.title?.toString()?.lowercase()?.contains("mark as read") == true) {
+                        a.actionIntent?.send()
+                        break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        try {
+            cancelNotification(sbn.key)
+        } catch (e: Exception) {
+        }
+    }
 }
