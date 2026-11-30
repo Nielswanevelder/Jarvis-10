@@ -495,6 +495,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             val title = ex.getCharSequence("android.title")?.toString() ?: ""
             val text = (ex.getCharSequence("android.text")?.toString() ?: "").take(100)
             sb.append("$app. $title. $text. ")
+            svc.markRead(n)
         }
         return sb.toString()
     }
@@ -537,6 +538,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         addMsg(line, false)
         pauseListening()
         tts.speak(line, TextToSpeech.QUEUE_ADD, null, "n" + System.nanoTime())
+        NotifService.instance?.markRead(n)
     }
 
     private fun currentLocation(): Location? {
