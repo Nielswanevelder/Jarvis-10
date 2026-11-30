@@ -315,6 +315,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             val title = ex.getCharSequence("android.title")?.toString() ?: ""
             val text = (ex.getCharSequence("android.text")?.toString() ?: "").take(100)
             sb.append("$app. $title. $text. ")
+            svc.markRead(n)
         }
         return sb.toString()
     }
