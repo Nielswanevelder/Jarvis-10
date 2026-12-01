@@ -19,10 +19,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
-class ListenService : Service(), TextToSpeech.OnInitListener {
+class ListenService : Service() {
 
     private val ui = Handler(Looper.getMainLooper())
-    private lateinit var tts: TextToSpeech
+    private lateinit var speaker: Speaker
     private lateinit var brain: Brain
     private var recognizer: SpeechRecognizer? = null
     private var speaking = false
@@ -35,7 +35,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         brain = Brain(this) { speakText(it) }
-        tts = TextToSpeech(this, this)
+        speaker = Speaker(this, { busySpeaking() }, { doneSpeaking() })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -67,36 +67,17 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
-        tts.language = Locale.UK
-        val voices = tts.voices?.filter { it.locale == Locale.UK } ?: emptyList()
-        val pick = voices.firstOrNull { it.name.contains("gbb") || it.name.contains("gbd") }
-            ?: voices.firstOrNull()
-        if (pick != null) tts.voice = pick
-        tts.setPitch(0.8f)
-        tts.setSpeechRate(0.95f)
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) {
-                ui.post { doneSpeaking() }
-            }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                ui.post { doneSpeaking() }
-            }
-        })
+    private fun speakText(t: String) {
+        speaker.speak(t, true)
     }
 
-    private fun speakText(t: String) {
+    private fun busySpeaking() {
         speaking = true
         recognizer?.cancel()
         listeningActive = false
-        tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
     }
 
     private fun doneSpeaking() {
-        if (tts.isSpeaking) return
         speaking = false
         if (running) ui.postDelayed({ startListening() }, 500)
     }
@@ -178,7 +159,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
-        tts.shutdown()
+        speaker.shutdown()
         super.onDestroy()
     }
 }
