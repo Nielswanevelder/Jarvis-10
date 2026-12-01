@@ -30,7 +30,13 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     @Volatile
     var busy = false
 
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences. Use your tools to open apps, call, text, send WhatsApp messages, check the weather and set timers."
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing."
+
+    fun hasKey(): Boolean = (prefs.getString("key", "") ?: "").isNotEmpty()
+
+    fun resetModel() {
+        model = null
+    }
 
     fun ask(q: String, done: (String) -> Unit) {
         if (busy) return
@@ -86,7 +92,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val props = JSONObject()
         val req = JSONArray()
         for (p in params) {
-            props.put(p, JSONObject().put("type", if (p == "seconds") "number" else "string"))
+            props.put(p, JSONObject().put("type", if (p == "seconds" || p == "hour" || p == "minute") "number" else "string"))
             req.put(p)
         }
         val fn = JSONObject()
@@ -107,6 +113,16 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("get_location", "Get the town or city where the user currently is."))
         a.put(tool("read_notifications", "Read out the notifications currently on the phone."))
         a.put(tool("whatsapp_message", "Open a WhatsApp chat with a contact and prepare a message. The user taps send.", "name", "message"))
+        a.put(tool("set_alarm", "Set an alarm at a time of day using 24 hour clock values.", "hour", "minute"))
+        a.put(tool("navigate", "Start navigation to a place or address in Google Maps.", "destination"))
+        a.put(tool("save_note", "Save a short note for the user to read back later.", "text"))
+        a.put(tool("read_notes", "Read out all the saved notes."))
+        a.put(tool("clear_notes", "Delete all saved notes."))
+        a.put(tool("get_calendar", "Read the user's calendar events for today and tomorrow."))
+        a.put(tool("add_event", "Add a calendar event. Day is today or tomorrow. Hour and minute use a 24 hour clock.", "title", "hour", "minute", "day"))
+        a.put(tool("get_news", "Read the top news headlines."))
+        a.put(tool("morning_briefing", "Give a morning briefing with the weather, calendar and notifications."))
+        a.put(tool("reply_to_message", "Reply to the last message notification that Jarvis read out.", "message"))
         return a
     }
 
@@ -162,6 +178,21 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "get_location" -> locationText()
             "read_notifications" -> notificationSummary().ifEmpty { "Notification access is off. Turn it on in settings." }
             "whatsapp_message" -> whatsappMessage(args.optString("name", ""), args.optString("message", ""))
+            "set_alarm" -> alarm(args.optDouble("hour", 7.0).toInt(), args.optDouble("minute", 0.0).toInt())
+            "navigate" -> navigate(args.optString("destination", ""))
+            "save_note" -> saveNote(args.optString("text", ""))
+            "read_notes" -> readNotes()
+            "clear_notes" -> clearNotes()
+            "get_calendar" -> calendarSummary()
+            "add_event" -> addEvent(
+                args.optString("title", "Event"),
+                args.optDouble("hour", 9.0).toInt(),
+                args.optDouble("minute", 0.0).toInt(),
+                args.optString("day", "today")
+            )
+            "get_news" -> news()
+            "morning_briefing" -> briefing()
+            "reply_to_message" -> replyToMessage(args.optString("message", ""))
             else -> "Unknown tool."
         }
     }
@@ -318,5 +349,138 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             svc.markRead(n)
         }
         return sb.toString()
+    }
+
+    private fun alarm(hour: Int, minute: Int): String {
+        val i = Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+        i.putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+        i.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+        i.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Jarvis")
+        i.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+        return "Alarm set for " + hour + ":" + minute.toString().padStart(2, '0') + "."
+    }
+
+    private fun navigate(dest: String): String {
+        if (dest.isBlank()) return "Where to?"
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(dest)))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        i.setPackage("com.google.android.apps.maps")
+        try {
+            ctx.startActivity(i)
+        } catch (e: Exception) {
+            val j = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(dest)))
+            j.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(j)
+        }
+        return "Navigating to $dest."
+    }
+
+    private fun notes(): JSONArray {
+        return try { JSONArray(prefs.getString("notes", "[]")) } catch (e: Exception) { JSONArray() }
+    }
+
+    private fun saveNote(t: String): String {
+        if (t.isBlank()) return "What should I note?"
+        val a = notes()
+        a.put(t)
+        prefs.edit().putString("notes", a.toString()).apply()
+        return "Noted."
+    }
+
+    private fun readNotes(): String {
+        val a = notes()
+        if (a.length() == 0) return "You have no notes."
+        val sb = StringBuilder("Your notes. ")
+        for (i in 0 until a.length()) sb.append("${i + 1}. ${a.getString(i)}. ")
+        return sb.toString()
+    }
+
+    private fun clearNotes(): String {
+        prefs.edit().remove("notes").apply()
+        return "Notes cleared."
+    }
+
+    private fun calendarSummary(): String {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED)
+            return "I need calendar permission."
+        val start = System.currentTimeMillis()
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
+        cal.set(java.util.Calendar.MINUTE, 59)
+        val end = cal.timeInMillis
+        val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+        android.content.ContentUris.appendId(uri, start)
+        android.content.ContentUris.appendId(uri, end)
+        val c = ctx.contentResolver.query(
+            uri.build(),
+            arrayOf(
+                android.provider.CalendarContract.Instances.TITLE,
+                android.provider.CalendarContract.Instances.BEGIN,
+                android.provider.CalendarContract.Instances.ALL_DAY
+            ),
+            null,
+            null,
+            android.provider.CalendarContract.Instances.BEGIN + " ASC"
+        )
+        val sb = StringBuilder()
+        val fmt = java.text.SimpleDateFormat("EEEE HH:mm", Locale.getDefault())
+        var count = 0
+        c?.use {
+            while (it.moveToNext() && count < 8) {
+                val title = it.getString(0) ?: "Event"
+                val begin = it.getLong(1)
+                val allDay = it.getInt(2) == 1
+                sb.append(title)
+                if (allDay) sb.append(" all day. ") else sb.append(" on " + fmt.format(java.util.Date(begin)) + ". ")
+                count++
+            }
+        }
+        return if (count == 0) "You have nothing on your calendar until tomorrow night." else "Your calendar. $sb"
+    }
+
+    private fun addEvent(title: String, hour: Int, minute: Int, day: String): String {
+        val cal = java.util.Calendar.getInstance()
+        if (day.lowercase().contains("tomorrow")) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        cal.set(java.util.Calendar.HOUR_OF_DAY, hour)
+        cal.set(java.util.Calendar.MINUTE, minute)
+        cal.set(java.util.Calendar.SECOND, 0)
+        val i = Intent(Intent.ACTION_INSERT)
+        i.data = android.provider.CalendarContract.Events.CONTENT_URI
+        i.putExtra(android.provider.CalendarContract.Events.TITLE, title)
+        i.putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, cal.timeInMillis)
+        i.putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, cal.timeInMillis + 3600000L)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+        return "I have opened the event. Tap save to confirm."
+    }
+
+    private fun news(): String {
+        val c = URL("https://feeds.bbci.co.uk/news/rss.xml").openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        val xml = c.inputStream.bufferedReader().use { it.readText() }
+        val re = Regex("<item>.*?<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</title>", RegexOption.DOT_MATCHES_ALL)
+        val titles = re.findAll(xml).map { it.groupValues[1].trim() }.take(5).toList()
+        if (titles.isEmpty()) return "I could not get the news."
+        return "Top headlines. " + titles.joinToString(". ") + "."
+    }
+
+    private fun briefing(): String {
+        val sb = StringBuilder("Good morning, sir. ")
+        sb.append(try { weather() } catch (e: Exception) { "" }).append(" ")
+        sb.append(calendarSummary()).append(" ")
+        sb.append(notificationSummary())
+        return sb.toString()
+    }
+
+    private fun replyToMessage(msg: String): String {
+        if (msg.isBlank()) return "What should the reply say?"
+        val svc = NotifService.instance
+        val last = NotifService.lastReplyable
+        if (svc == null || last == null) return "I have no message to reply to."
+        return if (svc.replyTo(last, msg)) "Reply sent." else "I could not reply to that one."
     }
 }
