@@ -9,11 +9,15 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import android.speech.RecognitionListener
@@ -21,6 +25,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.telephony.SmsManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -32,15 +37,23 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import kotlin.concurrent.thread
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity() {
 
-    private lateinit var tts: TextToSpeech
+    private lateinit var speaker: Speaker
     private lateinit var logBox: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private val ui = Handler(Looper.getMainLooper())
+    private val history = JSONArray()
+    private var model: String? = null
+    private var busy = false
     private var recognizer: SpeechRecognizer? = null
     private var alwaysOn = false
     private var speaking = false
@@ -51,12 +64,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var brain: Brain
     private val prefs by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
 
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences. Use your tools to open apps, call, text, send WhatsApp messages and set timers."
+
     private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         brain = Brain(this) { reply(it) }
-        tts = TextToSpeech(this, this)
+        speaker = Speaker(this, { pauseListening() }, { doneSpeaking() })
+        ui.postDelayed({ readNotifications() }, 1500)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -110,6 +126,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         keyBtn.text = "Key"
         keyBtn.setOnClickListener { promptKey(null) }
         row.addView(keyBtn, LinearLayout.LayoutParams(-2, -2))
+        val voiceBtn = Button(this)
+        voiceBtn.text = "Voice"
+        voiceBtn.setOnClickListener { promptVoiceKey() }
+        row.addView(voiceBtn, LinearLayout.LayoutParams(-2, -2))
         root.addView(row, LinearLayout.LayoutParams(-1, -2))
 
         setContentView(root)
@@ -127,39 +147,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         addMsg("Good day. How may I help?", false)
     }
 
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
-        tts.language = Locale.UK
-        val voices = tts.voices?.filter { it.locale == Locale.UK } ?: emptyList()
-        val pick = voices.firstOrNull { it.name.contains("gbb") || it.name.contains("gbd") }
-            ?: voices.firstOrNull()
-        if (pick != null) tts.voice = pick
-        tts.setPitch(0.8f)
-        tts.setSpeechRate(0.95f)
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) {
-                ui.post { doneSpeaking() }
-            }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                ui.post { doneSpeaking() }
-            }
-        })
-        ui.postDelayed({ readNotifications() }, 800)
-    }
-
     override fun onDestroy() {
         stopAlways()
-        tts.shutdown()
+        speaker.shutdown()
         super.onDestroy()
     }
 
     private fun speak(t: String) {
-        ui.post {
-            pauseListening()
-            tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
-        }
+        speaker.speak(t, true)
     }
 
     private fun addMsg(text: String, me: Boolean): TextView {
@@ -223,6 +218,26 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     prefs.edit().putString("key", k).apply()
                     brain.resetModel()
                     after?.invoke()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptVoiceKey() {
+        val et = EditText(this)
+        et.hint = "ElevenLabs key"
+        et.setSingleLine(true)
+        AlertDialog.Builder(this)
+            .setTitle("ElevenLabs voice")
+            .setMessage("Paste your ElevenLabs key. Leave it empty to use the phone voice. Stored only on this phone.")
+            .setView(et)
+            .setPositiveButton("Save") { _, _ ->
+                val k = et.text.toString().trim()
+                if (k.isEmpty()) {
+                    prefs.edit().remove("eleven").apply()
+                } else {
+                    prefs.edit().putString("eleven", k).apply()
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -297,8 +312,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (seen[n.key] == line) return
         seen[n.key] = line
         addMsg(line, false)
-        pauseListening()
-        tts.speak(line, TextToSpeech.QUEUE_ADD, null, "n" + System.nanoTime())
+        speaker.speak(line, false)
         NotifService.instance?.markRead(n)
     }
 
@@ -309,7 +323,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun doneSpeaking() {
-        if (tts.isSpeaking) return
         speaking = false
         if (alwaysOn) ui.postDelayed({ startAlways() }, 500)
     }
