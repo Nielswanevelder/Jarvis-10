@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
@@ -29,6 +33,16 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
 
     @Volatile
     var busy = false
+
+    var onCameraRequest: ((String) -> Unit)? = null
+
+    init {
+        val a = remindersArray()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            scheduleReminder(o.getLong("id"), o.getLong("due"), o.getString("text"))
+        }
+    }
 
     private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing."
 
@@ -91,9 +105,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     private fun tool(name: String, desc: String, vararg params: String): JSONObject {
         val props = JSONObject()
         val req = JSONArray()
-        for (p in params) {
-            props.put(p, JSONObject().put("type", if (p == "seconds" || p == "hour" || p == "minute") "number" else "string"))
-            req.put(p)
+        for (raw in params) {
+            val p = raw.removeSuffix("?")
+            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount"
+            props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
+            if (!raw.endsWith("?")) req.put(p)
         }
         val fn = JSONObject()
             .put("name", name)
@@ -123,6 +139,19 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("get_news", "Read the top news headlines."))
         a.put(tool("morning_briefing", "Give a morning briefing with the weather, calendar and notifications."))
         a.put(tool("reply_to_message", "Reply to the last message notification that Jarvis read out.", "message"))
+        a.put(tool("set_reminder", "Remind the user after a number of minutes. Jarvis speaks the reminder aloud when it is due.", "minutes", "text"))
+        a.put(tool("list_add", "Add an item to a list. The list is shopping or todo.", "list", "item"))
+        a.put(tool("list_read", "Read out a list. The list is shopping or todo.", "list"))
+        a.put(tool("list_remove", "Remove or tick off an item from a list.", "list", "item"))
+        a.put(tool("list_clear", "Empty a whole list.", "list"))
+        a.put(tool("remember_fact", "Remember a lasting fact about the user, such as a preference or a name.", "fact"))
+        a.put(tool("forget_fact", "Forget a remembered fact about the user.", "fact"))
+        a.put(tool("look", "Take a photo with the phone camera and describe what is in it. Use when the user asks what they are looking at.", "question?"))
+        a.put(tool("currency_rate", "Convert an amount between two currencies using three letter codes like USD and EUR.", "from", "to", "amount?"))
+        a.put(tool("stock_price", "Get the latest share price for a stock ticker symbol like AAPL.", "symbol"))
+        a.put(tool("sports_result", "Get the latest match result for a sports team.", "team"))
+        a.put(tool("routine", "Run a routine. Names: leaving, bedtime, arriving.", "name"))
+        a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
         return a
     }
 
@@ -131,7 +160,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val msgs = JSONArray(history.toString())
         for (round in 0 until 5) {
             val all = JSONArray()
-            all.put(JSONObject().put("role", "system").put("content", persona))
+            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText()))
             for (k in 0 until msgs.length()) all.put(msgs.get(k))
             val body = JSONObject()
                 .put("model", model)
@@ -193,6 +222,19 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "get_news" -> news()
             "morning_briefing" -> briefing()
             "reply_to_message" -> replyToMessage(args.optString("message", ""))
+            "set_reminder" -> setReminder(args.optDouble("minutes", 1.0), args.optString("text", ""))
+            "list_add" -> listAdd(args.optString("list", ""), args.optString("item", ""))
+            "list_read" -> listRead(args.optString("list", ""))
+            "list_remove" -> listRemove(args.optString("list", ""), args.optString("item", ""))
+            "list_clear" -> listClear(args.optString("list", ""))
+            "remember_fact" -> rememberFact(args.optString("fact", ""))
+            "forget_fact" -> forgetFact(args.optString("fact", ""))
+            "look" -> look(args.optString("question", ""))
+            "currency_rate" -> currency(args.optString("from", "USD"), args.optString("to", "EUR"), args.optDouble("amount", 1.0))
+            "stock_price" -> stock(args.optString("symbol", ""))
+            "sports_result" -> lastResult(args.optString("team", ""))
+            "routine" -> routine(args.optString("name", ""))
+            "play_music" -> playMusic(args.optString("query", ""), args.optString("service", ""))
             else -> "Unknown tool."
         }
     }
@@ -482,5 +524,269 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val last = NotifService.lastReplyable
         if (svc == null || last == null) return "I have no message to reply to."
         return if (svc.replyTo(last, msg)) "Reply sent." else "I could not reply to that one."
+    }
+
+    private fun remindersArray(): JSONArray {
+        return try { JSONArray(prefs.getString("reminders", "[]")) } catch (e: Exception) { JSONArray() }
+    }
+
+    private fun scheduleReminder(id: Long, due: Long, text: String) {
+        val delay = (due - System.currentTimeMillis()).coerceAtLeast(1000L)
+        ui.postDelayed({ fireReminder(id, text) }, delay)
+    }
+
+    private fun fireReminder(id: Long, text: String) {
+        val a = remindersArray()
+        val keep = JSONArray()
+        var found = false
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            if (o.getLong("id") == id) found = true else keep.put(o)
+        }
+        if (!found) return
+        prefs.edit().putString("reminders", keep.toString()).apply()
+        say("Reminder, sir. $text")
+    }
+
+    private fun setReminder(minutes: Double, text: String): String {
+        if (text.isBlank()) return "What should I remind you about?"
+        val m = minutes.coerceIn(0.1, 10080.0)
+        val due = System.currentTimeMillis() + (m * 60000.0).toLong()
+        val id = System.nanoTime()
+        val a = remindersArray()
+        a.put(JSONObject().put("id", id).put("due", due).put("text", text))
+        prefs.edit().putString("reminders", a.toString()).apply()
+        scheduleReminder(id, due, text)
+        return "I will remind you in " + Math.round(m) + " minutes."
+    }
+
+    private fun listsObj(): JSONObject {
+        return try { JSONObject(prefs.getString("lists", "{}")) } catch (e: Exception) { JSONObject() }
+    }
+
+    private fun listKey(n: String): String {
+        val k = n.lowercase().trim()
+        return when {
+            k.contains("shop") || k.contains("groc") -> "shopping"
+            k.isEmpty() || k.contains("do") -> "to-do"
+            else -> k
+        }
+    }
+
+    private fun listAdd(list: String, item: String): String {
+        if (item.isBlank()) return "What should I add?"
+        val key = listKey(list)
+        val o = listsObj()
+        val a = o.optJSONArray(key) ?: JSONArray()
+        a.put(item)
+        o.put(key, a)
+        prefs.edit().putString("lists", o.toString()).apply()
+        return "Added $item to your $key list."
+    }
+
+    private fun listRead(list: String): String {
+        val key = listKey(list)
+        val a = listsObj().optJSONArray(key)
+        if (a == null || a.length() == 0) return "Your $key list is empty."
+        val sb = StringBuilder("Your $key list. ")
+        for (i in 0 until a.length()) sb.append(a.getString(i)).append(". ")
+        return sb.toString()
+    }
+
+    private fun listRemove(list: String, item: String): String {
+        val key = listKey(list)
+        val o = listsObj()
+        val a = o.optJSONArray(key) ?: return "Your $key list is empty."
+        val keep = JSONArray()
+        var removed = false
+        for (i in 0 until a.length()) {
+            val s = a.getString(i)
+            if (!removed && s.lowercase().contains(item.lowercase().trim())) removed = true else keep.put(s)
+        }
+        o.put(key, keep)
+        prefs.edit().putString("lists", o.toString()).apply()
+        return if (removed) "Removed $item from your $key list." else "I could not find $item on your $key list."
+    }
+
+    private fun listClear(list: String): String {
+        val key = listKey(list)
+        val o = listsObj()
+        o.remove(key)
+        prefs.edit().putString("lists", o.toString()).apply()
+        return "Your $key list is cleared."
+    }
+
+    private fun factsArray(): JSONArray {
+        return try { JSONArray(prefs.getString("facts", "[]")) } catch (e: Exception) { JSONArray() }
+    }
+
+    private fun factsText(): String {
+        val a = factsArray()
+        if (a.length() == 0) return ""
+        val sb = StringBuilder(" Things you know about the user: ")
+        for (i in 0 until a.length()) sb.append(a.getString(i)).append(". ")
+        return sb.toString()
+    }
+
+    private fun rememberFact(f: String): String {
+        if (f.isBlank()) return "What should I remember?"
+        val a = factsArray()
+        a.put(f)
+        prefs.edit().putString("facts", a.toString()).apply()
+        return "I will remember that."
+    }
+
+    private fun forgetFact(f: String): String {
+        val a = factsArray()
+        val keep = JSONArray()
+        var removed = false
+        for (i in 0 until a.length()) {
+            val s = a.getString(i)
+            if (s.lowercase().contains(f.lowercase().trim())) removed = true else keep.put(s)
+        }
+        prefs.edit().putString("facts", keep.toString()).apply()
+        return if (removed) "Forgotten." else "I did not have that noted."
+    }
+
+    private fun getText(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        c.setRequestProperty("User-Agent", "Jarvis/1.0")
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    private fun currency(from: String, to: String, amount: Double): String {
+        val f = from.trim().uppercase()
+        val t = to.trim().uppercase()
+        val j = JSONObject(getText("https://api.frankfurter.app/latest?amount=" + amount + "&from=" + f + "&to=" + t))
+        val r = j.getJSONObject("rates").getDouble(t)
+        return "$amount $f is " + String.format(Locale.US, "%.2f", r) + " $t."
+    }
+
+    private fun stock(sym: String): String {
+        if (sym.isBlank()) return "Which stock?"
+        var s = sym.trim().lowercase()
+        val us = !s.contains(".")
+        if (us) s += ".us"
+        val csv = getText("https://stooq.com/q/l/?s=" + s + "&f=sd2t2ohlcv&h&e=csv")
+        val lines = csv.trim().lines()
+        if (lines.size < 2) return "I could not find that stock."
+        val cols = lines[1].split(",")
+        if (cols.size < 7 || cols[6] == "N/D") return "I could not find a price for $sym."
+        return sym.uppercase() + " last traded at " + cols[6] + (if (us) " dollars" else "") + " on " + cols[1] + "."
+    }
+
+    private fun lastResult(team: String): String {
+        if (team.isBlank()) return "Which team?"
+        val t = JSONObject(getText("https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=" + Uri.encode(team)))
+        val teams = t.optJSONArray("teams") ?: return "I could not find a team called $team."
+        val first = teams.getJSONObject(0)
+        val id = first.optString("idTeam", "")
+        val name = first.optString("strTeam", team)
+        val e = JSONObject(getText("https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=" + id))
+        val res = e.optJSONArray("results") ?: return "I could not find a recent result for $name."
+        var best: JSONObject? = null
+        for (i in 0 until res.length()) {
+            val ev = res.getJSONObject(i)
+            if (best == null || ev.optString("dateEvent", "") > best.optString("dateEvent", "")) best = ev
+        }
+        if (best == null) return "I could not find a recent result for $name."
+        val hs = best.optString("intHomeScore", "")
+        val aws = best.optString("intAwayScore", "")
+        val home = best.optString("strHomeTeam", "")
+        val away = best.optString("strAwayTeam", "")
+        val date = best.optString("dateEvent", "")
+        if (hs.isEmpty() || hs == "null") return "$home against $away on $date has no score yet."
+        return "$home $hs, $away $aws, on $date."
+    }
+
+    private fun routine(name: String): String {
+        val n = name.lowercase()
+        return when {
+            n.contains("leav") || n.contains("out") ->
+                "Right away, sir. " + (try { weather() } catch (e: Exception) { "" }) + " " +
+                    calendarSummary() + " Do not forget your keys, wallet and phone."
+            n.contains("night") || n.contains("bed") -> {
+                val pending = remindersArray().length()
+                "Good night, sir. " + calendarSummary() + (if (pending > 0) " You have $pending reminders pending." else "")
+            }
+            n.contains("home") || n.contains("arriv") -> "Welcome home, sir. " + notificationSummary()
+            else -> "I do not know a routine called $name."
+        }
+    }
+
+    private fun playMusic(query: String, service: String): String {
+        if (query.isBlank()) return "What should I play?"
+        val yt = service.lowercase().contains("youtube")
+        val uri = if (yt) "https://www.youtube.com/results?search_query=" + Uri.encode(query) else "spotify:search:" + Uri.encode(query)
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (yt) i.setPackage("com.google.android.youtube")
+        try {
+            ctx.startActivity(i)
+        } catch (e: Exception) {
+            i.setPackage(null)
+            try {
+                ctx.startActivity(i)
+            } catch (e2: Exception) {
+                return "I could not open " + (if (yt) "YouTube" else "Spotify") + "."
+            }
+        }
+        return "Searching " + (if (yt) "YouTube" else "Spotify") + " for $query."
+    }
+
+    private fun look(q: String): String {
+        val cb = onCameraRequest ?: return "I can only use the camera while the Jarvis app is open on screen."
+        ui.post { cb(q) }
+        return "Opening the camera. Take the photo and I will describe it."
+    }
+
+    fun describePhoto(bytes: ByteArray, question: String, done: (String) -> Unit) {
+        val key = prefs.getString("key", "") ?: ""
+        if (key.isEmpty()) {
+            done("Please enter your Groq key first.")
+            return
+        }
+        thread {
+            val out = try {
+                vision(key, bytes, question)
+            } catch (e: Exception) {
+                "Sorry, I could not look at that: ${e.message}"
+            }
+            ui.post { done(out) }
+        }
+    }
+
+    private fun vision(key: String, raw: ByteArray, question: String): String {
+        val data = JSONObject(http("https://api.groq.com/openai/v1/models", key, null)).getJSONArray("data")
+        val ids = ArrayList<String>()
+        for (i in 0 until data.length()) ids.add(data.getJSONObject(i).getString("id"))
+        val vm = ids.firstOrNull { it.contains("scout") }
+            ?: ids.firstOrNull { it.contains("llama-4") }
+            ?: ids.firstOrNull { it.contains("vision") }
+            ?: throw Exception("no vision model on your Groq account")
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) sample *= 2
+        val opts = BitmapFactory.Options()
+        opts.inSampleSize = sample
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: throw Exception("could not read the photo")
+        val bos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 80, bos)
+        val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+        val ask = if (question.isBlank()) "Describe what you see." else question
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", ask + " Answer in one or two short sentences."))
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))
+        val body = JSONObject()
+            .put("model", vm)
+            .put("max_tokens", 300)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
+        val m = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        return if (m.isNull("content")) "I could not tell." else m.getString("content").trim()
     }
 }
