@@ -3,6 +3,7 @@ package com.niel.jarvis
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -18,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import android.speech.RecognitionListener
@@ -62,6 +64,8 @@ class MainActivity : Activity() {
     private lateinit var alwaysBtn: Button
     private lateinit var bgBtn: Button
     private lateinit var brain: Brain
+    private var pendingUri: Uri? = null
+    private var pendingQ = ""
     private val prefs by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
 
     private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences. Use your tools to open apps, call, text, send WhatsApp messages and set timers."
@@ -202,6 +206,44 @@ class MainActivity : Activity() {
             val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!said.isNullOrBlank()) ask(said)
         }
+        if (requestCode == 5) {
+            val uri = pendingUri
+            pendingUri = null
+            if (uri != null) {
+                var bytes: ByteArray? = null
+                if (resultCode == RESULT_OK) {
+                    bytes = try { contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (e: Exception) { null }
+                }
+                try { contentResolver.delete(uri, null, null) } catch (e: Exception) { }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    addMsg("(photo taken)", true)
+                    brain.describePhoto(bytes, pendingQ) { reply(it) }
+                } else if (resultCode == RESULT_OK) {
+                    reply("I could not read the photo.")
+                }
+            }
+        }
+    }
+
+    private fun launchCamera(question: String) {
+        val values = ContentValues()
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, "jarvis_" + System.currentTimeMillis() + ".jpg")
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            reply("I could not prepare the camera.")
+            return
+        }
+        pendingUri = uri
+        pendingQ = question
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        i.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        try {
+            startActivityForResult(i, 5)
+        } catch (e: Exception) {
+            pendingUri = null
+            reply("I could not open the camera.")
+        }
     }
 
     private fun promptKey(after: (() -> Unit)?) {
@@ -225,20 +267,32 @@ class MainActivity : Activity() {
     }
 
     private fun promptVoiceKey() {
-        val et = EditText(this)
-        et.hint = "ElevenLabs key"
-        et.setSingleLine(true)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(px(20), px(8), px(20), 0)
+        val keyEt = EditText(this)
+        keyEt.hint = "ElevenLabs key (leave empty to keep the current one)"
+        keyEt.setSingleLine(true)
+        val idEt = EditText(this)
+        idEt.hint = "Voice ID (optional)"
+        idEt.setSingleLine(true)
+        idEt.setText(prefs.getString("eleven_voice", "") ?: "")
+        box.addView(keyEt)
+        box.addView(idEt)
         AlertDialog.Builder(this)
             .setTitle("ElevenLabs voice")
-            .setMessage("Paste your ElevenLabs key. Leave it empty to use the phone voice. Stored only on this phone.")
-            .setView(et)
+            .setMessage("Stored only on this phone.")
+            .setView(box)
             .setPositiveButton("Save") { _, _ ->
-                val k = et.text.toString().trim()
-                if (k.isEmpty()) {
-                    prefs.edit().remove("eleven").apply()
-                } else {
-                    prefs.edit().putString("eleven", k).apply()
-                }
+                val k = keyEt.text.toString().trim()
+                val v = idEt.text.toString().trim()
+                val e = prefs.edit()
+                if (k.isNotEmpty()) e.putString("eleven", k)
+                if (v.isEmpty()) e.remove("eleven_voice") else e.putString("eleven_voice", v)
+                e.apply()
+            }
+            .setNeutralButton("Phone voice") { _, _ ->
+                prefs.edit().remove("eleven").apply()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -288,11 +342,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         NotifService.listener = { sbn -> ui.post { announce(sbn) } }
+        brain.onCameraRequest = { q -> launchCamera(q) }
         if (alwaysOn) ui.postDelayed({ startAlways() }, 500)
     }
 
     override fun onPause() {
         NotifService.listener = null
+        brain.onCameraRequest = null
         if (alwaysOn) stopAlways()
         super.onPause()
     }
