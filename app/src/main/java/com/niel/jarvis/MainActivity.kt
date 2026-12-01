@@ -9,15 +9,11 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.location.Geocoder
-import android.location.Location
-import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.ContactsContract
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import android.speech.RecognitionListener
@@ -25,7 +21,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.telephony.SmsManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -37,12 +32,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
-import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
@@ -51,9 +41,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private val ui = Handler(Looper.getMainLooper())
-    private val history = JSONArray()
-    private var model: String? = null
-    private var busy = false
     private var recognizer: SpeechRecognizer? = null
     private var alwaysOn = false
     private var speaking = false
@@ -63,8 +50,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var bgBtn: Button
     private lateinit var brain: Brain
     private val prefs by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
-
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences. Use your tools to open apps, call, text, send WhatsApp messages and set timers."
 
     private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
 
