@@ -30,6 +30,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Jarvis"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <service
