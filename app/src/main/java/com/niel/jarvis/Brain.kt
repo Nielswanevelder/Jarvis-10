@@ -34,6 +34,9 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     @Volatile
     var busy = false
 
+    @Volatile
+    private var toolsRan = false
+
     var onCameraRequest: ((String) -> Unit)? = null
 
     init {
@@ -62,11 +65,18 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         busy = true
         history.put(JSONObject().put("role", "user").put("content", q))
         thread {
+            toolsRan = false
             val reply = try {
                 runChat(key)
             } catch (e: Exception) {
                 if (history.length() > 0) history.remove(history.length() - 1)
-                "Sorry, that failed: ${e.message}"
+                val msg = e.message ?: ""
+                val netProblem = e is java.io.IOException || msg.startsWith("429") || msg.startsWith("5")
+                if (netProblem && !toolsRan) {
+                    try { offline(q) } catch (e2: Exception) { "Sorry, that failed: ${e2.message}" }
+                } else {
+                    "Sorry, that failed: $msg"
+                }
             }
             busy = false
             ui.post { done(reply) }
@@ -78,7 +88,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         c.requestMethod = if (body == null) "GET" else "POST"
         c.setRequestProperty("Authorization", "Bearer $key")
         c.setRequestProperty("Content-Type", "application/json")
-        c.connectTimeout = 20000
+        c.connectTimeout = 10000
         c.readTimeout = 60000
         if (body != null) {
             c.doOutput = true
@@ -181,6 +191,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
                 val call = calls.getJSONObject(c)
                 val fn = call.getJSONObject("function")
                 val args = try { JSONObject(fn.optString("arguments", "{}")) } catch (e: Exception) { JSONObject() }
+                toolsRan = true
                 val result = try { runTool(fn.getString("name"), args) } catch (e: Exception) { "Error: ${e.message}" }
                 msgs.put(
                     JSONObject().put("role", "tool")
@@ -788,5 +799,92 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
         val m = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
         return if (m.isNull("content")) "I could not tell." else m.getString("content").trim()
+    }
+
+    private fun numberOf(w: String): Int? {
+        val words = mapOf(
+            "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6,
+            "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10, "eleven" to 11, "twelve" to 12,
+            "fifteen" to 15, "twenty" to 20, "thirty" to 30, "forty" to 40, "sixty" to 60
+        )
+        val x = w.trim()
+        return x.toIntOrNull() ?: words[x]
+    }
+
+    private fun minutesOf(n: Int, unit: String): Double {
+        return when {
+            unit.startsWith("sec") -> n / 60.0
+            unit.startsWith("hour") -> n * 60.0
+            else -> n.toDouble()
+        }
+    }
+
+    private fun offline(q: String): String {
+        var t = q.lowercase().trim().replace("a.m.", "am").replace("p.m.", "pm").trimEnd('.', '!', '?')
+        for (p in listOf("hey jarvis ", "jarvis ", "please ", "can you ", "could you ")) {
+            if (t.startsWith(p)) t = t.removePrefix(p)
+        }
+        fun args(vararg kv: Pair<String, Any>): JSONObject {
+            val o = JSONObject()
+            for ((k, v) in kv) o.put(k, v)
+            return o
+        }
+
+        if (t.contains("what time") || t == "time") {
+            return "It is " + java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date()) + "."
+        }
+        if (t.contains("what day") || t.contains("today's date") || t.contains("date today") || t.contains("what is the date")) {
+            return "Today is " + java.text.SimpleDateFormat("EEEE d MMMM", Locale.ENGLISH).format(java.util.Date()) + "."
+        }
+
+        Regex("^(?:open|launch|start)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("open_app", args("app" to it.groupValues[1]))
+        }
+        Regex("^(?:send\\s+(?:a\\s+)?(?:text|message|sms)\\s+to|text|sms)\\s+(.+?)\\s+(?:saying|that says|say)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("send_text", args("name" to it.groupValues[1], "message" to it.groupValues[2]))
+        }
+        Regex("^(?:send\\s+a\\s+)?whatsapp\\s+(?:to\\s+)?(.+?)\\s+(?:saying|that says|say)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("whatsapp_message", args("name" to it.groupValues[1], "message" to it.groupValues[2]))
+        }
+        Regex("^(?:call|ring|phone)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("call_contact", args("name" to it.groupValues[1]))
+        }
+        Regex("^(?:set\\s+)?(?:a\\s+)?timer\\s+(?:for\\s+)?([a-z0-9]+)\\s*(seconds?|minutes?|hours?)$").matchEntire(t)?.let {
+            val n = numberOf(it.groupValues[1]) ?: return "I did not catch the time for the timer."
+            return runTool("set_timer", args("seconds" to (minutesOf(n, it.groupValues[2]) * 60.0)))
+        }
+        Regex("^remind me in ([a-z0-9]+)\\s*(seconds?|minutes?|hours?)\\s+to\\s+(.+)$").matchEntire(t)?.let {
+            val n = numberOf(it.groupValues[1]) ?: return "I did not catch the time for the reminder."
+            return runTool("set_reminder", args("minutes" to minutesOf(n, it.groupValues[2]), "text" to it.groupValues[3]))
+        }
+        Regex("^(?:set\\s+)?(?:an\\s+)?(?:alarm\\s+(?:for|at)|wake me(?:\\s+up)?\\s+at)\\s+(\\d{1,2})(?:[: ](\\d{2}))?\\s*(am|pm)?$").matchEntire(t)?.let {
+            var h = it.groupValues[1].toInt()
+            val min = if (it.groupValues[2].isEmpty()) 0 else it.groupValues[2].toInt()
+            val ap = it.groupValues[3]
+            if (ap == "pm" && h < 12) h += 12
+            if (ap == "am" && h == 12) h = 0
+            return runTool("set_alarm", args("hour" to h, "minute" to min))
+        }
+        Regex("^add\\s+(.+?)\\s+to\\s+(?:my\\s+|the\\s+)?(.+?)\\s+list$").matchEntire(t)?.let {
+            return runTool("list_add", args("list" to it.groupValues[2], "item" to it.groupValues[1]))
+        }
+        Regex("^(?:read|what(?:'s| is) on)\\s+(?:my\\s+|the\\s+)?(.+?)\\s+list$").matchEntire(t)?.let {
+            return runTool("list_read", args("list" to it.groupValues[1]))
+        }
+        if (t.contains("my notes")) return runTool("read_notes", JSONObject())
+        Regex("^(?:note(?: that)?|remember(?: that)?)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("save_note", args("text" to it.groupValues[1]))
+        }
+        Regex("^(?:navigate to|take me to|directions to|navigate)\\s+(.+)$").matchEntire(t)?.let {
+            return runTool("navigate", args("destination" to it.groupValues[1]))
+        }
+        Regex("^play\\s+(.+?)(?:\\s+on\\s+(spotify|youtube))?$").matchEntire(t)?.let {
+            return runTool("play_music", args("query" to it.groupValues[1], "service" to it.groupValues[2]))
+        }
+        if (t.contains("notification")) return notificationSummary()
+        if (t.contains("calendar") || t.contains("schedule")) return calendarSummary()
+        if (t.contains("where am i")) return locationText()
+
+        return "I cannot reach the internet, so I can only do simple things like opening apps, calling, texting, timers, alarms, reminders, lists and notes."
     }
 }
