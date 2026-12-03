@@ -144,11 +144,16 @@ class MainActivity : Activity() {
                 Manifest.permission.SEND_SMS,
                 Manifest.permission.ACCESS_COARSE_LOCATION,
                 Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.READ_CALENDAR
+                Manifest.permission.READ_CALENDAR,
+                Manifest.permission.ANSWER_PHONE_CALLS
             ), 2
         )
         askNotificationAccess()
-        addMsg("Good day. How may I help?", false)
+        brain.onHistoryCleared = { logBox.removeAllViews() }
+        val saved = brain.savedMessages()
+        for (p in saved) addMsg(p.second, p.first)
+        if (saved.isEmpty()) addMsg("Good day. How may I help?", false)
+        if (!brain.hasGender()) ui.postDelayed({ askGender() }, 1500)
     }
 
     override fun onDestroy() {
@@ -295,6 +300,16 @@ class MainActivity : Activity() {
                 prefs.edit().remove("eleven").apply()
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askGender() {
+        AlertDialog.Builder(this)
+            .setTitle("How should Jarvis address you?")
+            .setCancelable(false)
+            .setItems(arrayOf("Sir", "Miss")) { _, which ->
+                brain.setGender(if (which == 1) "female" else "male")
+            }
             .show()
     }
 
@@ -496,13 +511,13 @@ class MainActivity : Activity() {
         if (idx < 0) return
         if (t.contains("daddy") && t.contains("home")) {
             val n = brain.notificationSummary()
-            reply("Welcome home, sir. All systems are online. " + n)
+            reply("Welcome home, " + brain.title() + ". All systems are online. " + n)
             return
         }
         val cmd = t.substring(idx + 6).trim()
         if (cmd.isEmpty()) {
             awaitingCommand = true
-            reply("Yes, sir?")
+            reply("Yes, " + brain.title() + "?")
         } else {
             ask(cmd)
         }
