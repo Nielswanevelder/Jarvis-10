@@ -15,6 +15,20 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val pw = System.getenv("KEYSTORE_PASSWORD") ?: ""
+            val ks = file("jarvis.p12")
+            if (pw.isNotEmpty() && ks.exists()) {
+                storeFile = ks
+                storePassword = pw
+                keyAlias = "jarvis"
+                keyPassword = pw
+                storeType = "pkcs12"
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
