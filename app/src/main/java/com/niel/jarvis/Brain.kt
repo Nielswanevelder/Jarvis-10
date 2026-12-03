@@ -38,8 +38,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     private var toolsRan = false
 
     var onCameraRequest: ((String) -> Unit)? = null
+    var onHistoryCleared: (() -> Unit)? = null
 
     init {
+        val saved = try { JSONArray(prefs.getString("history", "[]")) } catch (e: Exception) { JSONArray() }
+        for (i in 0 until saved.length()) history.put(saved.get(i))
         val a = remindersArray()
         for (i in 0 until a.length()) {
             val o = a.getJSONObject(i)
@@ -162,6 +165,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("sports_result", "Get the latest match result for a sports team.", "team"))
         a.put(tool("routine", "Run a routine. Names: leaving, bedtime, arriving.", "name"))
         a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
+        a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
+        a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
+        a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
+        a.put(tool("set_email", "Save the user's email address for emailing notes to themselves.", "address"))
+        a.put(tool("email_me", "Open an email to the user with their notes, lists, facts or conversation so they are saved in Gmail. What is notes, lists, conversation or everything.", "what?"))
         return a
     }
 
@@ -170,7 +178,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val msgs = JSONArray(history.toString())
         for (round in 0 until 5) {
             val all = JSONArray()
-            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText()))
+            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then."))
             for (k in 0 until msgs.length()) all.put(msgs.get(k))
             val body = JSONObject()
                 .put("model", model)
@@ -184,6 +192,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             if (calls == null || calls.length() == 0) {
                 val out = if (content.isEmpty()) "Apologies, I have nothing to say." else content
                 history.put(JSONObject().put("role", "assistant").put("content", out))
+                saveHistory()
                 return out
             }
             msgs.put(JSONObject().put("role", "assistant").put("content", content).put("tool_calls", calls))
@@ -246,6 +255,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "sports_result" -> lastResult(args.optString("team", ""))
             "routine" -> routine(args.optString("name", ""))
             "play_music" -> playMusic(args.optString("query", ""), args.optString("service", ""))
+            "decline_call" -> declineCall()
+            "set_title" -> setTitle(args.optString("title", "sir"))
+            "forget_conversation" -> clearConversation()
+            "set_email" -> setEmail(args.optString("address", ""))
+            "email_me" -> emailMe(args.optString("what", "everything"))
             else -> "Unknown tool."
         }
     }
@@ -522,7 +536,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     }
 
     private fun briefing(): String {
-        val sb = StringBuilder("Good morning, sir. ")
+        val sb = StringBuilder("Good morning, " + title() + ". ")
         sb.append(try { weather() } catch (e: Exception) { "" }).append(" ")
         sb.append(calendarSummary()).append(" ")
         sb.append(notificationSummary())
@@ -556,7 +570,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
         if (!found) return
         prefs.edit().putString("reminders", keep.toString()).apply()
-        say("Reminder, sir. $text")
+        say("Reminder, " + title() + ". $text")
     }
 
     private fun setReminder(minutes: Double, text: String): String {
@@ -716,13 +730,13 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val n = name.lowercase()
         return when {
             n.contains("leav") || n.contains("out") ->
-                "Right away, sir. " + (try { weather() } catch (e: Exception) { "" }) + " " +
+                "Right away, " + title() + ". " + (try { weather() } catch (e: Exception) { "" }) + " " +
                     calendarSummary() + " Do not forget your keys, wallet and phone."
             n.contains("night") || n.contains("bed") -> {
                 val pending = remindersArray().length()
-                "Good night, sir. " + calendarSummary() + (if (pending > 0) " You have $pending reminders pending." else "")
+                "Good night, " + title() + ". " + calendarSummary() + (if (pending > 0) " You have $pending reminders pending." else "")
             }
-            n.contains("home") || n.contains("arriv") -> "Welcome home, sir. " + notificationSummary()
+            n.contains("home") || n.contains("arriv") -> "Welcome home, " + title() + ". " + notificationSummary()
             else -> "I do not know a routine called $name."
         }
     }
@@ -885,6 +899,117 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         if (t.contains("calendar") || t.contains("schedule")) return calendarSummary()
         if (t.contains("where am i")) return locationText()
 
+        if (t.contains("decline") || t.contains("reject") || t == "hang up") return declineCall()
+        Regex("^call me (sir|miss|ma'am)$").matchEntire(t)?.let {
+            return setTitle(it.groupValues[1])
+        }
+        if (t.contains("forget the conversation") || t.contains("forget our conversation") || t.contains("clear the conversation")) {
+            return clearConversation()
+        }
+
         return "I cannot reach the internet, so I can only do simple things like opening apps, calling, texting, timers, alarms, reminders, lists and notes."
+    }
+
+    fun title(): String {
+        return if ((prefs.getString("gender", "") ?: "") == "female") "miss" else "sir"
+    }
+
+    fun hasGender(): Boolean = (prefs.getString("gender", "") ?: "").isNotEmpty()
+
+    fun setGender(g: String) {
+        prefs.edit().putString("gender", g).apply()
+    }
+
+    private fun setTitle(t: String): String {
+        val x = t.lowercase()
+        val female = x.contains("miss") || x.contains("ma'am") || x.contains("madam") || x.contains("female") || x.contains("lady")
+        setGender(if (female) "female" else "male")
+        return "Very good. I will call you " + title() + "."
+    }
+
+    private fun saveHistory() {
+        while (history.length() > 20 || (history.length() > 0 && history.getJSONObject(0).optString("role") != "user")) {
+            history.remove(0)
+        }
+        prefs.edit().putString("history", history.toString()).apply()
+    }
+
+    fun savedMessages(): List<Pair<Boolean, String>> {
+        val out = ArrayList<Pair<Boolean, String>>()
+        for (i in 0 until history.length()) {
+            val o = history.getJSONObject(i)
+            out.add(Pair(o.optString("role") == "user", o.optString("content")))
+        }
+        return out
+    }
+
+    private fun clearConversation(): String {
+        while (history.length() > 0) history.remove(history.length() - 1)
+        prefs.edit().remove("history").apply()
+        ui.post { onHistoryCleared?.invoke() }
+        return "Conversation forgotten."
+    }
+
+    private fun declineCall(): String {
+        if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED)
+            return "I need permission to manage calls. Please allow it in settings."
+        val tm = ctx.getSystemService(Context.TELECOM_SERVICE) as android.telecom.TelecomManager
+        return try {
+            @Suppress("DEPRECATION")
+            if (tm.endCall()) "Call declined." else "There is no call to decline."
+        } catch (e: SecurityException) {
+            "I am not allowed to end calls."
+        }
+    }
+
+    private fun setEmail(a: String): String {
+        val x = a.trim().replace(" ", "")
+        if (!x.contains("@")) return "That does not look like an email address."
+        prefs.edit().putString("email", x).apply()
+        return "I have saved your email address."
+    }
+
+    private fun emailMe(what: String): String {
+        val w = what.lowercase()
+        val all = w.isBlank() || w.contains("all") || w.contains("everything")
+        val sb = StringBuilder()
+        if (all || w.contains("note")) {
+            val n = notes()
+            sb.append("NOTES\n")
+            for (i in 0 until n.length()) sb.append("- ").append(n.getString(i)).append("\n")
+            sb.append("\n")
+        }
+        if (all || w.contains("list")) {
+            val o = listsObj()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                sb.append(k.uppercase()).append(" LIST\n")
+                val a = o.optJSONArray(k) ?: JSONArray()
+                for (i in 0 until a.length()) sb.append("- ").append(a.getString(i)).append("\n")
+                sb.append("\n")
+            }
+        }
+        if (all) {
+            val f = factsArray()
+            sb.append("FACTS\n")
+            for (i in 0 until f.length()) sb.append("- ").append(f.getString(i)).append("\n")
+            sb.append("\n")
+        }
+        if (all || w.contains("conv") || w.contains("chat")) {
+            sb.append("CONVERSATION\n")
+            for (m in savedMessages()) sb.append(if (m.first) "You: " else "Jarvis: ").append(m.second).append("\n")
+        }
+        val to = prefs.getString("email", "") ?: ""
+        val i = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + to))
+        i.putExtra(Intent.EXTRA_SUBJECT, "Jarvis backup")
+        i.putExtra(Intent.EXTRA_TEXT, sb.toString())
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            ctx.startActivity(i)
+        } catch (e: Exception) {
+            return "I could not open an email app."
+        }
+        return if (to.isEmpty()) "The email is ready. Add your address and tap send." else "The email to you is ready. Tap send."
     }
 }
