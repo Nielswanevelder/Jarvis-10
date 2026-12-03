@@ -142,13 +142,13 @@ class ListenService : Service() {
         val idx = t.indexOf("jarvis")
         if (idx < 0) return
         if (t.contains("daddy") && t.contains("home")) {
-            speakText("Welcome home, sir. All systems are online. " + brain.notificationSummary())
+            speakText("Welcome home, " + brain.title() + ". All systems are online. " + brain.notificationSummary())
             return
         }
         val cmd = t.substring(idx + 6).trim()
         if (cmd.isEmpty()) {
             awaiting = true
-            speakText("Yes, sir?")
+            speakText("Yes, " + brain.title() + "?")
         } else {
             runCommand(cmd)
         }
