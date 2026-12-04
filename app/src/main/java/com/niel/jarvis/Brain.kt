@@ -39,6 +39,10 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
 
     var onCameraRequest: ((String) -> Unit)? = null
     var onHistoryCleared: (() -> Unit)? = null
+    var onSing: ((List<String>) -> Unit)? = null
+
+    @Volatile
+    private var pendingSong: List<String>? = null
 
     init {
         val saved = try { JSONArray(prefs.getString("history", "[]")) } catch (e: Exception) { JSONArray() }
@@ -50,7 +54,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
     }
 
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing."
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead."
 
     fun hasKey(): Boolean = (prefs.getString("key", "") ?: "").isNotEmpty()
 
@@ -69,6 +73,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         history.put(JSONObject().put("role", "user").put("content", q))
         thread {
             toolsRan = false
+            pendingSong = null
             val reply = try {
                 runChat(key)
             } catch (e: Exception) {
@@ -82,7 +87,12 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
                 }
             }
             busy = false
-            ui.post { done(reply) }
+            val song = pendingSong
+            pendingSong = null
+            ui.post {
+                done(reply)
+                if (song != null) onSing?.invoke(song)
+            }
         }
     }
 
@@ -165,6 +175,8 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("sports_result", "Get the latest match result for a sports team.", "team"))
         a.put(tool("routine", "Run a routine. Names: leaving, bedtime, arriving.", "name"))
         a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
+        a.put(tool("get_exact_location", "Get the user's exact current location: street address, coordinates and accuracy. Use when asked for the exact location or the address."))
+        a.put(tool("sing_song", "Sing a song aloud. Pass the complete lyrics, one line per line break. Only original lyrics or public domain songs.", "lyrics"))
         a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
         a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
         a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
@@ -255,6 +267,8 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "sports_result" -> lastResult(args.optString("team", ""))
             "routine" -> routine(args.optString("name", ""))
             "play_music" -> playMusic(args.optString("query", ""), args.optString("service", ""))
+            "get_exact_location" -> exactLocationText()
+            "sing_song" -> singSong(args.optString("lyrics", ""))
             "decline_call" -> declineCall()
             "set_title" -> setTitle(args.optString("title", "sir"))
             "forget_conversation" -> clearConversation()
@@ -897,6 +911,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
         if (t.contains("notification")) return notificationSummary()
         if (t.contains("calendar") || t.contains("schedule")) return calendarSummary()
+        if (t.contains("exact") || t.contains("my address")) return exactLocationText()
         if (t.contains("where am i")) return locationText()
 
         if (t.contains("decline") || t.contains("reject") || t == "hang up") return declineCall()
@@ -1011,5 +1026,59 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             return "I could not open an email app."
         }
         return if (to.isEmpty()) "The email is ready. Add your address and tap send." else "The email to you is ready. Tap send."
+    }
+
+    private fun singSong(lyrics: String): String {
+        val lines = lyrics.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(16)
+        if (lines.isEmpty()) return "What should I sing?"
+        pendingSong = lines
+        return "I will sing it right after this."
+    }
+
+    private fun freshLocation(): Location? {
+        val coarse = ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val fine = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!coarse && !fine) return null
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        if (Build.VERSION.SDK_INT >= 30) {
+            val provider = when {
+                fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                else -> null
+            }
+            if (provider != null) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var got: Location? = null
+                try {
+                    lm.getCurrentLocation(provider, null, ctx.mainExecutor) { loc ->
+                        got = loc
+                        latch.countDown()
+                    }
+                    latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (e: SecurityException) {
+                }
+                if (got != null) return got
+            }
+        }
+        return currentLocation()
+    }
+
+    private fun exactLocationText(): String {
+        val loc = freshLocation()
+            ?: return "I cannot get your location. Allow location permission and make sure location is switched on."
+        val acc = Math.round(loc.accuracy)
+        val coords = String.format(Locale.US, "%.5f, %.5f", loc.latitude, loc.longitude)
+        var addr = ""
+        try {
+            if (Geocoder.isPresent()) {
+                @Suppress("DEPRECATION")
+                val list = Geocoder(ctx, Locale.getDefault()).getFromLocation(loc.latitude, loc.longitude, 1)
+                val a = list?.firstOrNull()
+                if (a != null && a.maxAddressLineIndex >= 0) addr = a.getAddressLine(0) ?: ""
+            }
+        } catch (e: Exception) {
+        }
+        val head = if (addr.isEmpty()) "I could not look up the street address." else "You are at $addr."
+        return "$head The accuracy is about $acc meters. Coordinates: $coords."
     }
 }
