@@ -76,6 +76,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         brain = Brain(this) { reply(it) }
         speaker = Speaker(this, { pauseListening() }, { doneSpeaking() })
+        brain.onSing = { lines ->
+            addMsg(lines.joinToString("\n"), false)
+            speaker.sing(lines)
+        }
         ui.postDelayed({ readNotifications() }, 1500)
 
         val root = LinearLayout(this)
