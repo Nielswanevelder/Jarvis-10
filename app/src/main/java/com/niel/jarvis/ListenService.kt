@@ -36,6 +36,7 @@ class ListenService : Service() {
         super.onCreate()
         brain = Brain(this) { speakText(it) }
         speaker = Speaker(this, { busySpeaking() }, { doneSpeaking() })
+        brain.onSing = { speaker.sing(it) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
