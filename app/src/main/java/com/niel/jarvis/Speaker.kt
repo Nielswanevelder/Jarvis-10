@@ -25,7 +25,9 @@ class Speaker(
     private val tts = TextToSpeech(ctx, this)
     private var ready = false
     private var player: MediaPlayer? = null
-    private val queue = ArrayList<String>()
+    private class Item(val text: String, val pitch: Float?, val rate: Float?)
+
+    private val queue = ArrayList<Item>()
     private var playing = false
     private var generation = 0
 
@@ -57,7 +59,7 @@ class Speaker(
                 queue.clear()
                 stopCurrent()
             }
-            queue.add(text)
+            queue.add(Item(text, null, null))
             if (!playing) {
                 onBusy()
                 next()
@@ -85,19 +87,47 @@ class Speaker(
             onIdle()
             return
         }
-        val t = queue.removeAt(0)
+        val item = queue.removeAt(0)
         playing = true
         val gen = generation
         val key = prefs.getString("eleven", "") ?: ""
-        if (key.isNotEmpty()) elevenPlay(t, key, gen) else androidPlay(t, gen)
+        if (item.pitch == null && key.isNotEmpty()) elevenPlay(item.text, key, gen) else androidPlay(item, gen)
     }
 
     private fun androidPlay(t: String, gen: Int) {
+        androidPlay(Item(t, null, null), gen)
+    }
+
+    private fun androidPlay(item: Item, gen: Int) {
         if (!ready) {
-            ui.postDelayed({ if (gen == generation) androidPlay(t, gen) }, 300)
+            ui.postDelayed({ if (gen == generation) androidPlay(item, gen) }, 300)
             return
         }
-        tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "g$gen")
+        tts.setPitch(item.pitch ?: 0.8f)
+        tts.setSpeechRate(item.rate ?: 0.95f)
+        tts.speak(item.text, TextToSpeech.QUEUE_FLUSH, null, "g$gen")
+    }
+
+    fun sing(lines: List<String>) {
+        ui.post {
+            val notes = intArrayOf(0, 2, 4, 2, 0, 4, 5, 7, 5, 4, 2, 0)
+            var n = 0
+            for (line in lines) {
+                val words = line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                var i = 0
+                while (i < words.size && n < 80) {
+                    val chunk = words.subList(i, minOf(i + 4, words.size)).joinToString(" ")
+                    val pitch = (0.85 * Math.pow(2.0, notes[n % notes.size] / 12.0)).toFloat()
+                    queue.add(Item(chunk, pitch, 0.8f))
+                    n++
+                    i += 4
+                }
+            }
+            if (!playing && queue.isNotEmpty()) {
+                onBusy()
+                next()
+            }
+        }
     }
 
     private fun finished(id: String?) {
