@@ -118,6 +118,11 @@ class MainActivity : Activity() {
         bgBtn.setOnClickListener { setBackground(!prefs.getBoolean("bg", false)) }
         root.addView(bgBtn, LinearLayout.LayoutParams(-1, -2))
 
+        val tradeBtn = Button(this)
+        tradeBtn.text = "Trading keys (practice account)"
+        tradeBtn.setOnClickListener { promptTradeKeys() }
+        root.addView(tradeBtn, LinearLayout.LayoutParams(-1, -2))
+
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         input = EditText(this)
@@ -302,6 +307,36 @@ class MainActivity : Activity() {
             }
             .setNeutralButton("Phone voice") { _, _ ->
                 prefs.edit().remove("eleven").apply()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptTradeKeys() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(px(20), px(8), px(20), 0)
+        val idEt = EditText(this)
+        idEt.hint = "Alpaca paper key ID"
+        idEt.setSingleLine(true)
+        val secEt = EditText(this)
+        secEt.hint = "Alpaca paper secret key"
+        secEt.setSingleLine(true)
+        box.addView(idEt)
+        box.addView(secEt)
+        AlertDialog.Builder(this)
+            .setTitle("Practice trading keys")
+            .setMessage("Use the keys from your Alpaca PAPER trading account only. Stored only on this phone.")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val a = idEt.text.toString().trim()
+                val b = secEt.text.toString().trim()
+                if (a.isNotEmpty() && b.isNotEmpty()) {
+                    prefs.edit().putString("alpaca_id", a).putString("alpaca_secret", b).apply()
+                }
+            }
+            .setNeutralButton("Remove keys") { _, _ ->
+                prefs.edit().remove("alpaca_id").remove("alpaca_secret").apply()
             }
             .setNegativeButton("Cancel", null)
             .show()
