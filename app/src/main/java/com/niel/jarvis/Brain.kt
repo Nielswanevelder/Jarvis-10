@@ -44,6 +44,17 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     @Volatile
     private var pendingSong: List<String>? = null
 
+    private class PendingOrder(val symbol: String, val qty: Int, val side: String, val turn: Int, val at: Long)
+
+    @Volatile
+    private var pendingOrder: PendingOrder? = null
+
+    @Volatile
+    private var turnCount = 0
+
+    @Volatile
+    private var lastUserText = ""
+
     init {
         val saved = try { JSONArray(prefs.getString("history", "[]")) } catch (e: Exception) { JSONArray() }
         for (i in 0 until saved.length()) history.put(saved.get(i))
@@ -54,7 +65,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
     }
 
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead."
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead. For trading you only carry out the user's explicit instructions in the practice account. Never suggest what to buy or sell and never give investment advice. Always call prepare_order first, read it back, and only call confirm_order when the user says confirm in a later message."
 
     fun hasKey(): Boolean = (prefs.getString("key", "") ?: "").isNotEmpty()
 
@@ -70,6 +81,8 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             return
         }
         busy = true
+        turnCount++
+        lastUserText = q
         history.put(JSONObject().put("role", "user").put("content", q))
         thread {
             toolsRan = false
@@ -130,7 +143,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val req = JSONArray()
         for (raw in params) {
             val p = raw.removeSuffix("?")
-            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount"
+            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity"
             props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
             if (!raw.endsWith("?")) req.put(p)
         }
@@ -177,6 +190,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
         a.put(tool("get_exact_location", "Get the user's exact current location: street address, coordinates and accuracy. Use when asked for the exact location or the address."))
         a.put(tool("sing_song", "Sing a song aloud. Pass the complete lyrics, one line per line break. Only original lyrics or public domain songs.", "lyrics"))
+        a.put(tool("trading_account", "Show the practice trading account: cash, buying power and total value."))
+        a.put(tool("trading_positions", "List the open positions in the practice trading account."))
+        a.put(tool("prepare_order", "Prepare a market order in the practice trading account. Side is buy or sell and quantity is a whole number of shares. This does not place it.", "symbol", "quantity", "side"))
+        a.put(tool("confirm_order", "Place the prepared order. Only call this after the user has said confirm in a new message."))
+        a.put(tool("cancel_order", "Cancel the prepared order without placing it."))
         a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
         a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
         a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
@@ -269,6 +287,11 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "play_music" -> playMusic(args.optString("query", ""), args.optString("service", ""))
             "get_exact_location" -> exactLocationText()
             "sing_song" -> singSong(args.optString("lyrics", ""))
+            "trading_account" -> tradingAccount()
+            "trading_positions" -> tradingPositions()
+            "prepare_order" -> prepareOrder(args.optString("symbol", ""), args.optDouble("quantity", 0.0).toInt(), args.optString("side", ""))
+            "confirm_order" -> confirmOrder()
+            "cancel_order" -> cancelOrder()
             "decline_call" -> declineCall()
             "set_title" -> setTitle(args.optString("title", "sir"))
             "forget_conversation" -> clearConversation()
@@ -1080,5 +1103,94 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
         val head = if (addr.isEmpty()) "I could not look up the street address." else "You are at $addr."
         return "$head The accuracy is about $acc meters. Coordinates: $coords."
+    }
+
+    private fun alpaca(method: String, path: String, body: String?): String {
+        val id = prefs.getString("alpaca_id", "") ?: ""
+        val secret = prefs.getString("alpaca_secret", "") ?: ""
+        if (id.isEmpty() || secret.isEmpty()) {
+            throw Exception("Trading keys are not set. Tap the Trading button in the app and add your Alpaca paper keys.")
+        }
+        val c = URL("https://paper-api.alpaca.markets" + path).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.setRequestProperty("APCA-API-KEY-ID", id)
+        c.setRequestProperty("APCA-API-SECRET-KEY", secret)
+        c.setRequestProperty("Content-Type", "application/json")
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        if (body != null) {
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        val stream = if (code in 200..299) c.inputStream else c.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) throw Exception("The broker said $code: " + text.take(150))
+        return text
+    }
+
+    private fun money(v: String): String {
+        val d = v.toDoubleOrNull() ?: return v
+        return String.format(Locale.US, "%.2f", d)
+    }
+
+    private fun tradingAccount(): String {
+        val j = JSONObject(alpaca("GET", "/v2/account", null))
+        return "Practice account. Cash " + money(j.optString("cash")) + " dollars, buying power " +
+            money(j.optString("buying_power")) + ", total value " + money(j.optString("equity")) + "."
+    }
+
+    private fun tradingPositions(): String {
+        val a = JSONArray(alpaca("GET", "/v2/positions", null))
+        if (a.length() == 0) return "You have no open positions in the practice account."
+        val sb = StringBuilder("Your practice positions. ")
+        for (i in 0 until minOf(a.length(), 6)) {
+            val p = a.getJSONObject(i)
+            sb.append(p.optString("symbol")).append(", ").append(p.optString("qty")).append(" shares, profit or loss ")
+                .append(money(p.optString("unrealized_pl"))).append(" dollars. ")
+        }
+        return sb.toString()
+    }
+
+    private fun prepareOrder(symbol: String, qty: Int, side: String): String {
+        val sym = symbol.trim().uppercase()
+        val sd = side.trim().lowercase()
+        if (!Regex("^[A-Z.]{1,6}$").matches(sym)) return "I did not catch a valid stock symbol."
+        if (sd != "buy" && sd != "sell") return "Do you want to buy or sell?"
+        if (qty < 1 || qty > 100) return "I only handle 1 to 100 whole shares per order."
+        pendingOrder = PendingOrder(sym, qty, sd, turnCount, System.currentTimeMillis())
+        return "Ready, in your practice account: $sd $qty shares of $sym at the market price. Tell the user to say confirm to place it, or cancel."
+    }
+
+    private fun cancelOrder(): String {
+        pendingOrder = null
+        return "The order is cancelled."
+    }
+
+    private fun confirmOrder(): String {
+        val p = pendingOrder ?: return "There is no order waiting to be confirmed."
+        if (p.turn >= turnCount) return "The user must say confirm in a new message first."
+        if (System.currentTimeMillis() - p.at > 120000L) {
+            pendingOrder = null
+            return "That order expired. Please ask again."
+        }
+        val said = lastUserText.lowercase()
+        if (Regex("\\b(don't|do not|cancel|stop|never mind|no)\\b").containsMatchIn(said)) {
+            pendingOrder = null
+            return "Understood, I have not placed the order."
+        }
+        if (!Regex("\\b(confirm|confirmed|yes|go ahead|do it|place it|execute)\\b").containsMatchIn(said)) {
+            return "The user has not said confirm yet."
+        }
+        pendingOrder = null
+        val body = JSONObject()
+            .put("symbol", p.symbol)
+            .put("qty", p.qty.toString())
+            .put("side", p.side)
+            .put("type", "market")
+            .put("time_in_force", "day")
+        val j = JSONObject(alpaca("POST", "/v2/orders", body.toString()))
+        return "Order placed in your practice account: " + p.side + " " + p.qty + " shares of " + p.symbol +
+            ". Status: " + j.optString("status", "sent") + "."
     }
 }
