@@ -25,7 +25,9 @@ class Speaker(
     private val tts = TextToSpeech(ctx, this)
     private var ready = false
     private var player: MediaPlayer? = null
-    private class Item(val text: String, val pitch: Float?, val rate: Float?)
+    private class Item(val text: String, val pitch: Float?, val rate: Float?, val lang: String? = null)
+
+    private var ukVoice: android.speech.tts.Voice? = null
 
     private val queue = ArrayList<Item>()
     private var playing = false
@@ -37,7 +39,10 @@ class Speaker(
         val voices = tts.voices?.filter { it.locale == Locale.UK } ?: emptyList()
         val pick = voices.firstOrNull { it.name.contains("gbb") || it.name.contains("gbd") }
             ?: voices.firstOrNull()
-        if (pick != null) tts.voice = pick
+        if (pick != null) {
+            tts.voice = pick
+            ukVoice = pick
+        }
         tts.setPitch(0.8f)
         tts.setSpeechRate(0.95f)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -103,9 +108,26 @@ class Speaker(
             ui.postDelayed({ if (gen == generation) androidPlay(item, gen) }, 300)
             return
         }
+        val lang = item.lang
+        if (lang != null) {
+            tts.language = Locale.forLanguageTag(lang)
+        } else {
+            val v = ukVoice
+            if (v != null) tts.voice = v else tts.language = Locale.UK
+        }
         tts.setPitch(item.pitch ?: 0.8f)
         tts.setSpeechRate(item.rate ?: 0.95f)
         tts.speak(item.text, TextToSpeech.QUEUE_FLUSH, null, "g$gen")
+    }
+
+    fun speakIn(text: String, lang: String) {
+        ui.post {
+            queue.add(Item(text, null, null, lang))
+            if (!playing) {
+                onBusy()
+                next()
+            }
+        }
     }
 
     fun sing(lines: List<String>) {
