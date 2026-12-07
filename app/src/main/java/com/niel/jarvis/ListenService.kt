@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -12,12 +13,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class ListenService : Service() {
 
@@ -29,6 +33,52 @@ class ListenService : Service() {
     private var listeningActive = false
     private var awaiting = false
     private var running = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val seen = HashMap<String, String>()
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if (!speaking && !brain.busy) {
+                thread {
+                    val msg = try { brain.proactiveCheck() } catch (e: Exception) { "" }
+                    if (msg.isNotEmpty()) {
+                        ui.post { if (!speaking && !brain.busy) speakText(msg) }
+                    }
+                }
+            }
+            syncDrive()
+            ui.postDelayed(this, 30000)
+        }
+    }
+
+    private fun syncDrive() {
+        val on = getSharedPreferences("jarvis", Context.MODE_PRIVATE).getBoolean("drive", false)
+        if (on) {
+            NotifService.driveListener = { sbn -> ui.post { driveAnnounce(sbn) } }
+        } else {
+            NotifService.driveListener = null
+        }
+    }
+
+    private fun driveAnnounce(n: StatusBarNotification) {
+        if (NotifService.listener != null) return
+        if (n.isOngoing || n.packageName == packageName) return
+        if ((n.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        val ex = n.notification.extras
+        val app = try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(n.packageName, 0)).toString()
+        } catch (e: Exception) {
+            n.packageName
+        }
+        val title = ex.getCharSequence("android.title")?.toString() ?: ""
+        val text = (ex.getCharSequence("android.text")?.toString() ?: "").take(100)
+        val line = "$app. $title. $text."
+        if (seen[n.key] == line) return
+        seen[n.key] = line
+        speaker.speak(line, false)
+        NotifService.instance?.markRead(n)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,12 +87,21 @@ class ListenService : Service() {
         brain = Brain(this) { speakText(it) }
         speaker = Speaker(this, { busySpeaking() }, { doneSpeaking() })
         brain.onSing = { speaker.sing(it) }
+        brain.onSpeakIn = { t, tag -> speaker.speakIn(t, tag) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         goForeground()
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:listen")
+            wl.acquire()
+            wakeLock = wl
+        }
         running = true
         ui.postDelayed({ startListening() }, 1000)
+        ui.removeCallbacks(ticker)
+        ui.postDelayed(ticker, 5000)
         return START_STICKY
     }
 
@@ -157,6 +216,10 @@ class ListenService : Service() {
 
     override fun onDestroy() {
         running = false
+        ui.removeCallbacks(ticker)
+        NotifService.driveListener = null
+        try { wakeLock?.release() } catch (e: Exception) { }
+        wakeLock = null
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
