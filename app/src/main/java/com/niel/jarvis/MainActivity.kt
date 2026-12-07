@@ -80,6 +80,10 @@ class MainActivity : Activity() {
             addMsg(lines.joinToString("\n"), false)
             speaker.sing(lines)
         }
+        brain.onSpeakIn = { text, tag ->
+            addMsg(text, false)
+            speaker.speakIn(text, tag)
+        }
         ui.postDelayed({ readNotifications() }, 1500)
 
         val root = LinearLayout(this)
@@ -154,7 +158,8 @@ class MainActivity : Activity() {
                 Manifest.permission.ACCESS_COARSE_LOCATION,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.READ_CALENDAR,
-                Manifest.permission.ANSWER_PHONE_CALLS
+                Manifest.permission.ANSWER_PHONE_CALLS,
+                Manifest.permission.READ_CALL_LOG
             ), 2
         )
         askNotificationAccess()
@@ -163,6 +168,7 @@ class MainActivity : Activity() {
         for (p in saved) addMsg(p.second, p.first)
         if (saved.isEmpty()) addMsg("Good day. How may I help?", false)
         if (!brain.hasGender()) ui.postDelayed({ askGender() }, 1500)
+        handleLaunch(intent)
     }
 
     override fun onDestroy() {
@@ -340,6 +346,17 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleLaunch(intent)
+    }
+
+    private fun handleLaunch(intent: Intent?) {
+        if (intent?.action == "com.niel.jarvis.TALK") {
+            ui.postDelayed({ listen() }, 800)
+        }
     }
 
     private fun askGender() {
