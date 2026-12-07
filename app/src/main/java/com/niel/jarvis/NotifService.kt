@@ -10,6 +10,7 @@ class NotifService : NotificationListenerService() {
     companion object {
         var instance: NotifService? = null
         var listener: ((StatusBarNotification) -> Unit)? = null
+        var driveListener: ((StatusBarNotification) -> Unit)? = null
         var lastReplyable: StatusBarNotification? = null
     }
 
@@ -23,6 +24,7 @@ class NotifService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         listener?.invoke(sbn)
+        driveListener?.invoke(sbn)
     }
 
     fun markRead(sbn: StatusBarNotification) {
