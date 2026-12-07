@@ -40,6 +40,15 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     var onCameraRequest: ((String) -> Unit)? = null
     var onHistoryCleared: (() -> Unit)? = null
     var onSing: ((List<String>) -> Unit)? = null
+    var onSpeakIn: ((String, String) -> Unit)? = null
+
+    @Volatile
+    private var pendingForeign: Pair<String, String>? = null
+
+    @Volatile
+    private var batteryWarned = false
+
+    private val eventsAnnounced = HashSet<String>()
 
     @Volatile
     private var pendingSong: List<String>? = null
@@ -65,7 +74,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
     }
 
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead. For trading you only carry out the user's explicit instructions in the practice account. Never suggest what to buy or sell and never give investment advice. Always call prepare_order first, read it back, and only call confirm_order when the user says confirm in a later message."
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead. For trading you only carry out the user's explicit instructions in the practice account. Never suggest what to buy or sell and never give investment advice. Always call prepare_order first, read it back, and only call confirm_order when the user says confirm in a later message. When asked to translate something, call say_in_language with the translated text and keep your own reply to a few words. For general knowledge questions use search_wikipedia."
 
     fun hasKey(): Boolean = (prefs.getString("key", "") ?: "").isNotEmpty()
 
@@ -87,6 +96,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         thread {
             toolsRan = false
             pendingSong = null
+            pendingForeign = null
             val reply = try {
                 runChat(key)
             } catch (e: Exception) {
@@ -102,9 +112,12 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             busy = false
             val song = pendingSong
             pendingSong = null
+            val foreign = pendingForeign
+            pendingForeign = null
             ui.post {
                 done(reply)
                 if (song != null) onSing?.invoke(song)
+                if (foreign != null) onSpeakIn?.invoke(foreign.first, foreign.second)
             }
         }
     }
@@ -143,7 +156,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val req = JSONArray()
         for (raw in params) {
             val p = raw.removeSuffix("?")
-            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity"
+            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days"
             props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
             if (!raw.endsWith("?")) req.put(p)
         }
@@ -195,6 +208,25 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("prepare_order", "Prepare a market order in the practice trading account. Side is buy or sell and quantity is a whole number of shares. This does not place it.", "symbol", "quantity", "side"))
         a.put(tool("confirm_order", "Place the prepared order. Only call this after the user has said confirm in a new message."))
         a.put(tool("cancel_order", "Cancel the prepared order without placing it."))
+        a.put(tool("share_location", "Send the user's current location as a Google Maps link to a contact by text message or WhatsApp.", "name", "via?"))
+        a.put(tool("save_parking", "Remember where the user parked the car, using the current location."))
+        a.put(tool("find_parking", "Start walking directions back to the saved parking spot."))
+        a.put(tool("search_wikipedia", "Look something up on Wikipedia and give a short summary.", "query"))
+        a.put(tool("say_in_language", "Say a translated phrase aloud in another language. Pass the translated text and the language name.", "text", "language"))
+        a.put(tool("add_expense", "Log money the user spent.", "amount", "category?", "note?"))
+        a.put(tool("expense_summary", "Total of the logged spending. Period is today, week, month or all.", "period?"))
+        a.put(tool("journal_add", "Add an entry to the user's journal.", "text"))
+        a.put(tool("journal_read", "Read recent journal entries.", "days?"))
+        a.put(tool("habit_log", "Log that the user did a habit today, for example working out.", "habit"))
+        a.put(tool("habit_check", "Count how often the user did a habit recently.", "habit", "days?"))
+        a.put(tool("set_personality", "Change Jarvis's personality, for example sarcastic, calm, cheerful or butler.", "mode"))
+        a.put(tool("calculate", "Calculate a maths expression exactly, for example 12 * (3 + 4) or 15 percent of 80.", "expression"))
+        a.put(tool("convert_units", "Convert between units such as km and miles, kg and pounds, celsius and fahrenheit, litres and gallons.", "value", "from", "to"))
+        a.put(tool("birthdays", "List upcoming birthdays from the contacts.", "days?"))
+        a.put(tool("recent_calls", "Read the recent call log. Which is missed or all.", "which?"))
+        a.put(tool("set_drive_mode", "Turn drive mode on or off. In drive mode notifications are read aloud in Background mode.", "mode"))
+        a.put(tool("set_proactive", "Turn proactive alerts on or off. These are low battery and upcoming event alerts in Background mode.", "mode"))
+        a.put(tool("set_morning_briefing", "Set the time of the automatic daily morning briefing in Background mode. Use hour -1 to turn it off.", "hour", "minute"))
         a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
         a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
         a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
@@ -208,7 +240,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val msgs = JSONArray(history.toString())
         for (round in 0 until 5) {
             val all = JSONArray()
-            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then."))
+            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then." + personalityText()))
             for (k in 0 until msgs.length()) all.put(msgs.get(k))
             val body = JSONObject()
                 .put("model", model)
@@ -292,6 +324,25 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "prepare_order" -> prepareOrder(args.optString("symbol", ""), args.optDouble("quantity", 0.0).toInt(), args.optString("side", ""))
             "confirm_order" -> confirmOrder()
             "cancel_order" -> cancelOrder()
+            "share_location" -> shareLocation(args.optString("name", ""), args.optString("via", ""))
+            "save_parking" -> saveParking()
+            "find_parking" -> findParking()
+            "search_wikipedia" -> wiki(args.optString("query", ""))
+            "say_in_language" -> sayInLanguage(args.optString("text", ""), args.optString("language", ""))
+            "add_expense" -> addExpense(args.optDouble("amount", 0.0), args.optString("category", ""), args.optString("note", ""))
+            "expense_summary" -> expenseSummary(args.optString("period", "all"))
+            "journal_add" -> journalAdd(args.optString("text", ""))
+            "journal_read" -> journalRead(args.optDouble("days", 7.0).toInt())
+            "habit_log" -> habitLog(args.optString("habit", ""))
+            "habit_check" -> habitCheck(args.optString("habit", ""), args.optDouble("days", 7.0).toInt())
+            "set_personality" -> setPersonality(args.optString("mode", ""))
+            "calculate" -> calculate(args.optString("expression", ""))
+            "convert_units" -> convertUnits(args.optDouble("value", 0.0), args.optString("from", ""), args.optString("to", ""))
+            "birthdays" -> birthdaysTool(args.optDouble("days", 7.0).toInt())
+            "recent_calls" -> recentCalls(args.optString("which", "all"))
+            "set_drive_mode" -> setDrive(args.optString("mode", ""))
+            "set_proactive" -> setProactive(args.optString("mode", ""))
+            "set_morning_briefing" -> setBriefingTime(args.optDouble("hour", -1.0).toInt(), args.optDouble("minute", 0.0).toInt())
             "decline_call" -> declineCall()
             "set_title" -> setTitle(args.optString("title", "sir"))
             "forget_conversation" -> clearConversation()
@@ -576,6 +627,8 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val sb = StringBuilder("Good morning, " + title() + ". ")
         sb.append(try { weather() } catch (e: Exception) { "" }).append(" ")
         sb.append(calendarSummary()).append(" ")
+        val bd = birthdayText(0)
+        if (bd.isNotEmpty()) sb.append(bd).append(" ")
         sb.append(notificationSummary())
         return sb.toString()
     }
@@ -1192,5 +1245,490 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val j = JSONObject(alpaca("POST", "/v2/orders", body.toString()))
         return "Order placed in your practice account: " + p.side + " " + p.qty + " shares of " + p.symbol +
             ". Status: " + j.optString("status", "sent") + "."
+    }
+
+    private fun shareLocation(name: String, via: String): String {
+        val loc = freshLocation()
+            ?: return "I cannot get your location. Allow location permission and make sure location is switched on."
+        val link = "https://maps.google.com/?q=" + String.format(Locale.US, "%.6f,%.6f", loc.latitude, loc.longitude)
+        val text = "My location: $link"
+        return if (via.lowercase().contains("whatsapp")) whatsappMessage(name, text) else sendText(name, text)
+    }
+
+    private fun saveParking(): String {
+        val loc = freshLocation()
+            ?: return "I cannot get your location. Allow location permission and make sure location is switched on."
+        prefs.edit().putString("parking", String.format(Locale.US, "%.6f,%.6f", loc.latitude, loc.longitude)).apply()
+        return "I have saved where you parked."
+    }
+
+    private fun findParking(): String {
+        val p = prefs.getString("parking", "") ?: ""
+        if (p.isEmpty()) return "You have not saved a parking spot."
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$p&mode=w"))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        i.setPackage("com.google.android.apps.maps")
+        try {
+            ctx.startActivity(i)
+        } catch (e: Exception) {
+            val j = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$p?q=$p"))
+            j.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(j)
+        }
+        return "Walking directions to your car."
+    }
+
+    private fun wiki(q: String): String {
+        if (q.isBlank()) return "What should I look up?"
+        val s = JSONArray(getText("https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search=" + Uri.encode(q)))
+        val titles = s.optJSONArray(1)
+        val title = titles?.optString(0, "") ?: ""
+        if (title.isEmpty()) return "I found nothing on Wikipedia for $q."
+        val j = JSONObject(getText("https://en.wikipedia.org/api/rest_v1/page/summary/" + Uri.encode(title.replace(" ", "_"))))
+        var ex = j.optString("extract", "")
+        if (ex.length > 450) {
+            val cut = ex.lastIndexOf(". ", 450)
+            ex = if (cut > 100) ex.substring(0, cut + 1) else ex.substring(0, 450)
+        }
+        return if (ex.isEmpty()) "I found $title but no summary." else "$title. $ex"
+    }
+
+    private fun langTag(l: String): String {
+        val x = l.lowercase().trim()
+        val map = mapOf(
+            "spanish" to "es", "french" to "fr", "german" to "de", "dutch" to "nl", "italian" to "it",
+            "portuguese" to "pt", "polish" to "pl", "turkish" to "tr", "arabic" to "ar", "russian" to "ru",
+            "japanese" to "ja", "chinese" to "zh", "korean" to "ko", "hindi" to "hi", "swedish" to "sv",
+            "norwegian" to "nb", "danish" to "da", "greek" to "el", "afrikaans" to "af"
+        )
+        return map[x] ?: (if (x.length in 2..3) x else "en")
+    }
+
+    private fun sayInLanguage(text: String, lang: String): String {
+        if (text.isBlank()) return "What should I say?"
+        pendingForeign = Pair(text.trim(), langTag(lang))
+        return "I will say it in $lang right after this."
+    }
+
+    private fun expensesArray(): JSONArray {
+        return try { JSONArray(prefs.getString("expenses", "[]")) } catch (e: Exception) { JSONArray() }
+    }
+
+    private fun currencyCode(): String {
+        return try { java.util.Currency.getInstance(Locale.getDefault()).currencyCode } catch (e: Exception) { "" }
+    }
+
+    private fun addExpense(amount: Double, category: String, note: String): String {
+        if (amount <= 0.0) return "How much was it?"
+        val cat = if (category.isBlank()) "general" else category.lowercase().trim()
+        val a = expensesArray()
+        a.put(JSONObject().put("t", System.currentTimeMillis()).put("amount", amount).put("cat", cat).put("note", note))
+        prefs.edit().putString("expenses", a.toString()).apply()
+        return "Logged " + String.format(Locale.US, "%.2f", amount) + " " + currencyCode() + " for " + cat + "."
+    }
+
+    private fun expenseSummary(period: String): String {
+        val p = period.lowercase()
+        val cal = java.util.Calendar.getInstance()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        var label = "in total"
+        var since = 0L
+        if (p.contains("today")) {
+            since = cal.timeInMillis
+            label = "today"
+        } else if (p.contains("week")) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -6)
+            since = cal.timeInMillis
+            label = "over the last 7 days"
+        } else if (p.contains("month")) {
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            since = cal.timeInMillis
+            label = "this month"
+        }
+        val a = expensesArray()
+        var total = 0.0
+        val cats = LinkedHashMap<String, Double>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            if (o.optLong("t", 0L) < since) continue
+            val amt = o.optDouble("amount", 0.0)
+            total += amt
+            val c = o.optString("cat", "general")
+            cats[c] = (cats[c] ?: 0.0) + amt
+        }
+        if (total <= 0.0) return "You have not logged any spending $label."
+        val sb = StringBuilder("You spent " + String.format(Locale.US, "%.2f", total) + " " + currencyCode() + " " + label + ". ")
+        val top = cats.entries.sortedByDescending { it.value }.take(3)
+        for (e in top) sb.append(e.key).append(" ").append(String.format(Locale.US, "%.2f", e.value)).append(". ")
+        return sb.toString()
+    }
+
+    private fun journalAdd(text: String): String {
+        if (text.isBlank()) return "What should I write?"
+        val a = try { JSONArray(prefs.getString("journal", "[]")) } catch (e: Exception) { JSONArray() }
+        a.put(JSONObject().put("t", System.currentTimeMillis()).put("text", text))
+        prefs.edit().putString("journal", a.toString()).apply()
+        return "Added to your journal."
+    }
+
+    private fun journalRead(days: Int): String {
+        val a = try { JSONArray(prefs.getString("journal", "[]")) } catch (e: Exception) { JSONArray() }
+        val since = System.currentTimeMillis() - days.coerceIn(1, 365) * 86400000L
+        val fmt = java.text.SimpleDateFormat("EEEE", Locale.ENGLISH)
+        val sb = StringBuilder()
+        var n = 0
+        for (i in a.length() - 1 downTo 0) {
+            val o = a.getJSONObject(i)
+            if (o.optLong("t", 0L) < since || n >= 8) continue
+            sb.append(fmt.format(java.util.Date(o.optLong("t", 0L)))).append(": ").append(o.optString("text")).append(". ")
+            n++
+        }
+        return if (n == 0) "There are no journal entries in that time." else "Your journal. $sb"
+    }
+
+    private fun habitsObj(): JSONObject {
+        return try { JSONObject(prefs.getString("habits", "{}")) } catch (e: Exception) { JSONObject() }
+    }
+
+    private fun habitLog(h: String): String {
+        val key = h.lowercase().trim()
+        if (key.isEmpty()) return "Which habit?"
+        val o = habitsObj()
+        val a = o.optJSONArray(key) ?: JSONArray()
+        a.put(System.currentTimeMillis())
+        o.put(key, a)
+        prefs.edit().putString("habits", o.toString()).apply()
+        return "Logged $key."
+    }
+
+    private fun habitCheck(h: String, days: Int): String {
+        val key = h.lowercase().trim()
+        val a = habitsObj().optJSONArray(key)
+        val d = days.coerceIn(1, 365)
+        if (a == null) return "You have not logged $key yet."
+        val since = System.currentTimeMillis() - d * 86400000L
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dayset = HashSet<String>()
+        var count = 0
+        for (i in 0 until a.length()) {
+            val t = a.getLong(i)
+            if (t >= since) {
+                count++
+                dayset.add(fmt.format(java.util.Date(t)))
+            }
+        }
+        return "You did $key $count times on ${dayset.size} different days in the last $d days."
+    }
+
+    private fun setPersonality(mode: String): String {
+        val m = mode.trim().lowercase()
+        if (m.isEmpty() || m == "butler" || m == "normal" || m == "default") {
+            prefs.edit().remove("personality").apply()
+            return "Back to the classic butler."
+        }
+        prefs.edit().putString("personality", m).apply()
+        return "Very well. I shall be $m."
+    }
+
+    private fun personalityText(): String {
+        val m = prefs.getString("personality", "") ?: ""
+        return if (m.isEmpty()) "" else " Your personality is $m. Keep it fun but still helpful."
+    }
+
+    private class ExprParser(val s: String) {
+        var i = 0
+
+        fun parse(): Double {
+            val v = expr()
+            skip()
+            if (i < s.length) throw Exception("I could not read that expression")
+            return v
+        }
+
+        private fun skip() {
+            while (i < s.length && s[i] == ' ') i++
+        }
+
+        private fun expr(): Double {
+            var v = term()
+            while (true) {
+                skip()
+                if (i < s.length && s[i] == '+') { i++; v += term() }
+                else if (i < s.length && s[i] == '-') { i++; v -= term() }
+                else break
+            }
+            return v
+        }
+
+        private fun term(): Double {
+            var v = power()
+            while (true) {
+                skip()
+                if (i < s.length && s[i] == '*') { i++; v *= power() }
+                else if (i < s.length && s[i] == '/') { i++; v /= power() }
+                else break
+            }
+            return v
+        }
+
+        private fun power(): Double {
+            val base = unary()
+            skip()
+            if (i < s.length && s[i] == '^') {
+                i++
+                return Math.pow(base, power())
+            }
+            return base
+        }
+
+        private fun unary(): Double {
+            skip()
+            if (i < s.length && s[i] == '-') { i++; return -unary() }
+            if (i < s.length && s[i] == '+') { i++; return unary() }
+            return atom()
+        }
+
+        private fun atom(): Double {
+            skip()
+            if (i < s.length && s[i] == '(') {
+                i++
+                val v = expr()
+                skip()
+                if (i >= s.length || s[i] != ')') throw Exception("missing bracket")
+                i++
+                return v
+            }
+            val start = i
+            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+            if (start == i) throw Exception("I could not read that expression")
+            return s.substring(start, i).toDouble()
+        }
+    }
+
+    private fun calculate(expression: String): String {
+        var e = expression.lowercase()
+        e = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*of\\s*(\\d+(?:\\.\\d+)?)").replace(e) { "(" + it.groupValues[1] + "/100*" + it.groupValues[2] + ")" }
+        e = e.replace("multiplied by", "*").replace("times", "*").replace("divided by", "/").replace(" over ", "/")
+            .replace("to the power of", "^").replace("plus", "+").replace("minus", "-").replace("x", "*").replace(",", "")
+        val v = ExprParser(e).parse()
+        val shown = if (v == Math.floor(v) && Math.abs(v) < 1e12) v.toLong().toString() else String.format(Locale.US, "%.6f", v).trimEnd('0').trimEnd('.')
+        return "The answer is $shown."
+    }
+
+    private fun convertUnits(v: Double, from: String, to: String): String {
+        val canon = mapOf(
+            "km" to "km", "kilometer" to "km", "kilometers" to "km", "kilometre" to "km", "kilometres" to "km",
+            "m" to "m", "meter" to "m", "meters" to "m", "metre" to "m", "metres" to "m",
+            "cm" to "cm", "centimeter" to "cm", "centimeters" to "cm", "mm" to "mm",
+            "mi" to "mi", "mile" to "mi", "miles" to "mi", "ft" to "ft", "foot" to "ft", "feet" to "ft",
+            "in" to "in", "inch" to "in", "inches" to "in", "yd" to "yd", "yard" to "yd", "yards" to "yd",
+            "kg" to "kg", "kilo" to "kg", "kilos" to "kg", "kilogram" to "kg", "kilograms" to "kg",
+            "g" to "g", "gram" to "g", "grams" to "g", "lb" to "lb", "lbs" to "lb", "pound" to "lb", "pounds" to "lb",
+            "oz" to "oz", "ounce" to "oz", "ounces" to "oz",
+            "l" to "l", "liter" to "l", "liters" to "l", "litre" to "l", "litres" to "l", "ml" to "ml",
+            "gal" to "gal", "gallon" to "gal", "gallons" to "gal", "cup" to "cup", "cups" to "cup",
+            "kmh" to "kmh", "kph" to "kmh", "mph" to "mph",
+            "c" to "c", "celsius" to "c", "f" to "f", "fahrenheit" to "f", "k" to "k", "kelvin" to "k"
+        )
+        val factor = mapOf(
+            "km" to 1000.0, "m" to 1.0, "cm" to 0.01, "mm" to 0.001, "mi" to 1609.344, "ft" to 0.3048, "in" to 0.0254, "yd" to 0.9144,
+            "kg" to 1.0, "g" to 0.001, "lb" to 0.45359237, "oz" to 0.028349523,
+            "l" to 1.0, "ml" to 0.001, "gal" to 3.785411784, "cup" to 0.2365882365,
+            "kmh" to 0.2777778, "mph" to 0.44704
+        )
+        val group = mapOf(
+            "km" to 1, "m" to 1, "cm" to 1, "mm" to 1, "mi" to 1, "ft" to 1, "in" to 1, "yd" to 1,
+            "kg" to 2, "g" to 2, "lb" to 2, "oz" to 2,
+            "l" to 3, "ml" to 3, "gal" to 3, "cup" to 3,
+            "kmh" to 4, "mph" to 4, "c" to 5, "f" to 5, "k" to 5
+        )
+        val a = canon[from.lowercase().trim().replace(".", "").replace(" per hour", "")] ?: return "I do not know the unit $from."
+        val b = canon[to.lowercase().trim().replace(".", "").replace(" per hour", "")] ?: return "I do not know the unit $to."
+        if (group[a] != group[b]) return "I cannot convert $from to $to."
+        val out: Double
+        if (group[a] == 5) {
+            val celsius = when (a) { "f" -> (v - 32.0) * 5.0 / 9.0; "k" -> v - 273.15; else -> v }
+            out = when (b) { "f" -> celsius * 9.0 / 5.0 + 32.0; "k" -> celsius + 273.15; else -> celsius }
+        } else {
+            out = v * (factor[a] ?: 1.0) / (factor[b] ?: 1.0)
+        }
+        return String.format(Locale.US, "%.2f", v) + " $from is " + String.format(Locale.US, "%.2f", out) + " $to."
+    }
+
+    private fun birthdayList(daysAhead: Int): List<String> {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        val out = ArrayList<String>()
+        val fmt = java.text.SimpleDateFormat("MM-dd", Locale.US)
+        val wanted = HashMap<String, Int>()
+        for (d in 0..daysAhead) {
+            val cal = java.util.Calendar.getInstance()
+            cal.add(java.util.Calendar.DAY_OF_YEAR, d)
+            wanted[fmt.format(cal.time)] = d
+        }
+        val c = ctx.contentResolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data.DISPLAY_NAME, ContactsContract.CommonDataKinds.Event.START_DATE),
+            ContactsContract.Data.MIMETYPE + "=? AND " + ContactsContract.CommonDataKinds.Event.TYPE + "=?",
+            arrayOf(
+                ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY.toString()
+            ),
+            null
+        )
+        c?.use {
+            while (it.moveToNext()) {
+                val name = it.getString(0) ?: continue
+                val date = it.getString(1) ?: continue
+                if (date.length < 5) continue
+                val d = wanted[date.takeLast(5)] ?: continue
+                out.add(name + (if (d == 0) " today" else if (d == 1) " tomorrow" else " in $d days"))
+            }
+        }
+        return out
+    }
+
+    private fun birthdayText(daysAhead: Int): String {
+        val l = birthdayList(daysAhead)
+        return if (l.isEmpty()) "" else "Birthdays: " + l.joinToString(", ") + "."
+    }
+
+    private fun birthdaysTool(days: Int): String {
+        val d = days.coerceIn(0, 60)
+        val t = birthdayText(d)
+        return if (t.isEmpty()) "I found no birthdays in the next $d days." else t
+    }
+
+    private fun recentCalls(which: String): String {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED)
+            return "I need call log permission. Please allow it in settings."
+        val q = android.os.Bundle()
+        q.putStringArray(android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(android.provider.CallLog.Calls.DATE))
+        q.putInt(android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION, android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+        q.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, 20)
+        val c = ctx.contentResolver.query(
+            android.provider.CallLog.Calls.CONTENT_URI,
+            arrayOf(
+                android.provider.CallLog.Calls.NUMBER,
+                android.provider.CallLog.Calls.CACHED_NAME,
+                android.provider.CallLog.Calls.TYPE,
+                android.provider.CallLog.Calls.DATE
+            ),
+            q,
+            null
+        )
+        val missedOnly = which.lowercase().contains("miss")
+        val fmt = java.text.SimpleDateFormat("EEEE HH:mm", Locale.ENGLISH)
+        val sb = StringBuilder()
+        var n = 0
+        c?.use {
+            while (it.moveToNext() && n < 6) {
+                val type = it.getInt(2)
+                if (missedOnly && type != android.provider.CallLog.Calls.MISSED_TYPE) continue
+                val who = it.getString(1) ?: it.getString(0) ?: "an unknown number"
+                val kind = when (type) {
+                    android.provider.CallLog.Calls.MISSED_TYPE -> "missed call from"
+                    android.provider.CallLog.Calls.OUTGOING_TYPE -> "call to"
+                    else -> "call from"
+                }
+                sb.append(kind).append(" ").append(who).append(" on ").append(fmt.format(java.util.Date(it.getLong(3)))).append(". ")
+                n++
+            }
+        }
+        return if (n == 0) (if (missedOnly) "You have no missed calls." else "Your call log is empty.") else "Your recent calls. $sb"
+    }
+
+    private fun wantsOn(mode: String): Boolean {
+        val m = mode.lowercase()
+        return m.contains("on") || m.contains("start") || m.contains("enable") || m.contains("yes")
+    }
+
+    private fun setDrive(mode: String): String {
+        val on = wantsOn(mode)
+        prefs.edit().putBoolean("drive", on).apply()
+        return if (on) "Drive mode is on. In Background mode I will read your notifications aloud, and you can reply by voice."
+        else "Drive mode is off."
+    }
+
+    private fun setProactive(mode: String): String {
+        val on = wantsOn(mode)
+        prefs.edit().putBoolean("proactive", on).apply()
+        return if (on) "Proactive alerts are on." else "Proactive alerts are off."
+    }
+
+    private fun setBriefingTime(h: Int, m: Int): String {
+        if (h < 0) {
+            prefs.edit().remove("briefing_time").apply()
+            return "Your automatic morning briefing is off."
+        }
+        val t = String.format(Locale.US, "%02d:%02d", h.coerceIn(0, 23), m.coerceIn(0, 59))
+        prefs.edit().putString("briefing_time", t).apply()
+        return "I will give your morning briefing at $t every day while Background mode is on."
+    }
+
+    fun proactiveCheck(): String {
+        if (!prefs.getBoolean("proactive", true)) return ""
+        val out = StringBuilder()
+        val now = java.util.Calendar.getInstance()
+
+        val bt = prefs.getString("briefing_time", "") ?: ""
+        if (bt.length == 5) {
+            val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now.time)
+            val nowMin = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+            val btMin = (bt.substring(0, 2).toIntOrNull() ?: 0) * 60 + (bt.substring(3, 5).toIntOrNull() ?: 0)
+            val diff = nowMin - btMin
+            if (diff in 0..15 && (prefs.getString("briefing_done", "") ?: "") != today) {
+                prefs.edit().putString("briefing_done", today).apply()
+                out.append(try { briefing() } catch (e: Exception) { "Good morning." }).append(" ")
+            }
+        }
+
+        val bi = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (bi != null) {
+            val level = bi.getIntExtra("level", -1)
+            val scale = bi.getIntExtra("scale", 100)
+            val status = bi.getIntExtra("status", -1)
+            val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
+            val charging = status == 2 || status == 5
+            if (pct in 0..20 && !charging && !batteryWarned) {
+                batteryWarned = true
+                out.append("Your battery is at $pct percent. You may want to charge it. ")
+            }
+            if (pct > 25 || charging) batteryWarned = false
+        }
+
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+            val start = System.currentTimeMillis()
+            val end = start + 10L * 60L * 1000L
+            val b = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+            android.content.ContentUris.appendId(b, start)
+            android.content.ContentUris.appendId(b, end)
+            val c = ctx.contentResolver.query(
+                b.build(),
+                arrayOf(
+                    android.provider.CalendarContract.Instances.TITLE,
+                    android.provider.CalendarContract.Instances.BEGIN,
+                    android.provider.CalendarContract.Instances.ALL_DAY
+                ),
+                null,
+                null,
+                null
+            )
+            c?.use {
+                while (it.moveToNext()) {
+                    val begin = it.getLong(1)
+                    if (it.getInt(2) == 1 || begin < start - 60000L) continue
+                    val title = it.getString(0) ?: "An event"
+                    val key = title + begin
+                    if (eventsAnnounced.add(key)) {
+                        val mins = Math.max(1L, (begin - start) / 60000L)
+                        out.append("$title starts in about $mins minutes. ")
+                    }
+                }
+            }
+        }
+        return out.toString().trim()
     }
 }
