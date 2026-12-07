@@ -611,6 +611,19 @@ class MainActivity : Activity() {
                 .show()
             return
         }
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName) && !prefs.getBoolean("asked_battery", false)) {
+            prefs.edit().putBoolean("asked_battery", true).apply()
+            AlertDialog.Builder(this)
+                .setTitle("Keep Jarvis running")
+                .setMessage("Allow Jarvis to ignore battery optimisation so it keeps listening with the screen off. Then come back and tap Background mode again.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName)))
+                }
+                .setNegativeButton("Not now", null)
+                .show()
+            return
+        }
         startForegroundService(Intent(this, ListenService::class.java))
         prefs.edit().putBoolean("bg", true).apply()
         bgBtn.text = "Background mode: ON"
