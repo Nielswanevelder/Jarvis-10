@@ -9,6 +9,6 @@
         <intent
             android:action="com.niel.jarvis.TALK"
             android:targetClass="com.niel.jarvis.MainActivity"
-            android:targetPackage="com.niel.jarvis" />
+            android:targetPackage="com.niel.jarvis"/>
     </shortcut>
 </shortcuts>
