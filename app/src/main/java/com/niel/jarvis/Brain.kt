@@ -40,7 +40,26 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     var onCameraRequest: ((String) -> Unit)? = null
     var onHistoryCleared: (() -> Unit)? = null
     var onSing: ((List<String>) -> Unit)? = null
+    var onChessOpen: (() -> Unit)? = null
+    var onChessChanged: (() -> Unit)? = null
     var onSpeakIn: ((String, String) -> Unit)? = null
+
+    @Volatile
+    private var interpA: Pair<String, String>? = null
+
+    @Volatile
+    private var interpB: Pair<String, String>? = null
+
+    private class PendingScreen(val text: String, val turn: Int, val at: Long)
+
+    @Volatile
+    private var pendingScreen: PendingScreen? = null
+
+    @Volatile
+    private var atHome = false
+
+    @Volatile
+    private var homeInit = false
 
     @Volatile
     private var pendingForeign: Pair<String, String>? = null
@@ -74,7 +93,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
     }
 
-    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead. For trading you only carry out the user's explicit instructions in the practice account. Never suggest what to buy or sell and never give investment advice. Always call prepare_order first, read it back, and only call confirm_order when the user says confirm in a later message. When asked to translate something, call say_in_language with the translated text and keep your own reply to a few words. For general knowledge questions use search_wikipedia."
+    private val persona = "You are Jarvis, a polite British butler style assistant. Reply in one to three short sentences, except when reading briefings, news or notes aloud. Use your tools whenever they fit. When the user says good morning, give the morning briefing. When asked to sing, write short original lyrics of at most 12 lines, or use a public domain song, and call sing_song with the full lyrics. Never write out the lyrics of a copyrighted song: offer to play the real song or to write an original song in a similar style instead. For trading you only carry out the user's explicit instructions in the practice account. Never suggest what to buy or sell and never give investment advice. Always call prepare_order first, read it back, and only call confirm_order when the user says confirm in a later message. When asked to translate something, call say_in_language with the translated text and keep your own reply to a few words. For general knowledge questions use search_wikipedia. For phone tasks use read_screen to see where you are, act one step at a time and check the screen between steps. Never type passwords or payment details. Pressing anything that sends, buys or deletes needs the user to say confirm in a later message. For research use web_search and read_webpage, then summarise briefly. For chess you can open the board, start games, play the user's moves and coach them. Before teaching, call chess_explain and only talk about the facts it returns."
 
     fun hasKey(): Boolean = (prefs.getString("key", "") ?: "").isNotEmpty()
 
@@ -97,6 +116,30 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             toolsRan = false
             pendingSong = null
             pendingForeign = null
+            val ia = interpA
+            val ib = interpB
+            if (ia != null && ib != null) {
+                val low = q.lowercase()
+                dropLastUser()
+                if (Regex("(stop|end|exit|turn off).*(interpret|translat)").containsMatchIn(low)) {
+                    interpA = null
+                    interpB = null
+                    busy = false
+                    ui.post { done("Interpreter mode is off.") }
+                } else {
+                    val r = try { interpret(key, q, ia, ib) } catch (e: Exception) { null }
+                    busy = false
+                    ui.post {
+                        if (r == null) {
+                            done("I could not translate that.")
+                        } else {
+                            done("")
+                            onSpeakIn?.invoke(r.first, r.second)
+                        }
+                    }
+                }
+                return@thread
+            }
             val reply = try {
                 runChat(key)
             } catch (e: Exception) {
@@ -119,6 +162,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
                 if (song != null) onSing?.invoke(song)
                 if (foreign != null) onSpeakIn?.invoke(foreign.first, foreign.second)
             }
+            if (!reply.startsWith("Sorry") && turnCount % 4 == 0) updateLearned(key)
         }
     }
 
@@ -156,7 +200,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         val req = JSONArray()
         for (raw in params) {
             val p = raw.removeSuffix("?")
-            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days"
+            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days" || p == "level"
             props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
             if (!raw.endsWith("?")) req.put(p)
         }
@@ -227,20 +271,46 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("set_drive_mode", "Turn drive mode on or off. In drive mode notifications are read aloud in Background mode.", "mode"))
         a.put(tool("set_proactive", "Turn proactive alerts on or off. These are low battery and upcoming event alerts in Background mode.", "mode"))
         a.put(tool("set_morning_briefing", "Set the time of the automatic daily morning briefing in Background mode. Use hour -1 to turn it off.", "hour", "minute"))
+        a.put(tool("read_screen", "Read the text and buttons currently on the phone screen. Needs screen control to be enabled."))
+        a.put(tool("click_on", "Press a button or item on the screen by its visible text.", "text"))
+        a.put(tool("type_text", "Type text into the text box on the screen.", "text"))
+        a.put(tool("scroll_screen", "Scroll the screen. Direction is down or up.", "direction"))
+        a.put(tool("system_button", "Press a system button: back, home, recents, notifications or quick settings.", "which"))
+        a.put(tool("wait_seconds", "Wait a few seconds, for example for an app to open.", "seconds"))
+        a.put(tool("confirm_screen_action", "Press the button that was held back. Only call this after the user has said confirm in a new message."))
+        a.put(tool("web_search", "Search the web and get the top results with short snippets.", "query"))
+        a.put(tool("read_webpage", "Read the text of a web page from its address.", "url"))
+        a.put(tool("add_rule", "Create an automatic rule that runs while Background mode is on. Trigger is time, notification or home. Detail is a 24 hour time like 22:00, or the name of the person or app for notification, or empty for home. Action is a command Jarvis should carry out.", "trigger", "detail?", "action"))
+        a.put(tool("list_rules", "List the automatic rules."))
+        a.put(tool("remove_rule", "Remove an automatic rule by its number or a word from it.", "which"))
+        a.put(tool("set_home_wifi", "Save the Wi-Fi network the phone is connected to right now as the home network."))
+        a.put(tool("teach_skill", "Teach Jarvis a custom command. Name is what the user will say and steps is what to do, in plain words.", "name", "steps"))
+        a.put(tool("forget_skill", "Forget a custom command.", "name"))
+        a.put(tool("list_skills", "List the custom commands Jarvis has been taught."))
+        a.put(tool("start_interpreter", "Start live interpreter mode between two languages.", "language_a", "language_b"))
+        a.put(tool("stop_interpreter", "Stop live interpreter mode."))
+        a.put(tool("show_learned_memory", "Read out what Jarvis has learned about the user."))
+        a.put(tool("clear_learned_memory", "Forget everything Jarvis has automatically learned about the user."))
         a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
         a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
         a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
         a.put(tool("set_email", "Save the user's email address for emailing notes to themselves.", "address"))
         a.put(tool("email_me", "Open an email to the user with their notes, lists, facts or conversation so they are saved in Gmail. What is notes, lists, conversation or everything.", "what?"))
+        a.put(tool("chess_open", "Open the chess board on the screen."))
+        a.put(tool("chess_new", "Start a new chess game. Color is white or black for the user. Level is 1 easy, 2 medium or 3 hard. Players is one or two.", "color?", "level?", "players?"))
+        a.put(tool("chess_move", "Play the user's chess move, for example e4, knight to f3 or castle kingside. Jarvis replies automatically.", "move"))
+        a.put(tool("chess_hint", "Suggest a good chess move for the side to move."))
+        a.put(tool("chess_explain", "Get the facts about the current chess position so you can coach the user."))
+        a.put(tool("chess_undo", "Take back the last chess move."))
         return a
     }
 
     private fun runChat(key: String): String {
         if (model == null) model = pickModel(key)
         val msgs = JSONArray(history.toString())
-        for (round in 0 until 5) {
+        for (round in 0 until 12) {
             val all = JSONArray()
-            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then." + personalityText()))
+            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then." + personalityText() + skillsText() + learnedText()))
             for (k in 0 until msgs.length()) all.put(msgs.get(k))
             val body = JSONObject()
                 .put("model", model)
@@ -343,11 +413,44 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "set_drive_mode" -> setDrive(args.optString("mode", ""))
             "set_proactive" -> setProactive(args.optString("mode", ""))
             "set_morning_briefing" -> setBriefingTime(args.optDouble("hour", -1.0).toInt(), args.optDouble("minute", 0.0).toInt())
+            "read_screen" -> acc()?.readScreen() ?: noAcc
+            "click_on" -> clickOn(args.optString("text", ""))
+            "type_text" -> acc()?.typeText(args.optString("text", "")) ?: noAcc
+            "scroll_screen" -> scrollScreen(args.optString("direction", "down"))
+            "system_button" -> systemButton(args.optString("which", ""))
+            "wait_seconds" -> waitSeconds(args.optDouble("seconds", 1.0))
+            "confirm_screen_action" -> confirmScreen()
+            "web_search" -> webSearch(args.optString("query", ""))
+            "read_webpage" -> readWebpage(args.optString("url", ""))
+            "add_rule" -> addRule(args.optString("trigger", ""), args.optString("detail", ""), args.optString("action", ""))
+            "list_rules" -> listRules()
+            "remove_rule" -> removeRule(args.optString("which", ""))
+            "set_home_wifi" -> setHomeWifi()
+            "teach_skill" -> teachSkill(args.optString("name", ""), args.optString("steps", ""))
+            "forget_skill" -> forgetSkill(args.optString("name", ""))
+            "list_skills" -> listSkills()
+            "start_interpreter" -> startInterpreter(args.optString("language_a", ""), args.optString("language_b", ""))
+            "stop_interpreter" -> {
+                interpA = null
+                interpB = null
+                "Interpreter mode is off."
+            }
+            "show_learned_memory" -> learnedRead()
+            "clear_learned_memory" -> {
+                prefs.edit().remove("learned").apply()
+                "I have forgotten what I learned about you."
+            }
             "decline_call" -> declineCall()
             "set_title" -> setTitle(args.optString("title", "sir"))
             "forget_conversation" -> clearConversation()
             "set_email" -> setEmail(args.optString("address", ""))
             "email_me" -> emailMe(args.optString("what", "everything"))
+            "chess_open" -> chessOpen()
+            "chess_new" -> chessNew(args.optString("color", "white"), args.optDouble("level", 2.0).toInt(), args.optString("players", "one"))
+            "chess_move" -> chessMove(args.optString("move", ""))
+            "chess_hint" -> chessHint()
+            "chess_explain" -> chessExplain()
+            "chess_undo" -> chessUndo()
             else -> "Unknown tool."
         }
     }
@@ -1731,4 +1834,134 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
         return out.toString().trim()
     }
-}
+
+    private fun dropLastUser() {
+        if (history.length() > 0) history.remove(history.length() - 1)
+    }
+
+    private fun acc(): JarvisAccessibility? = JarvisAccessibility.instance
+
+    private val noAcc = "Screen control is off. Turn on Jarvis in the phone's Accessibility settings first."
+
+    private val riskyWords = Regex("\\b(send|pay|buy|purchase|order|checkout|delete|remove|erase|transfer|confirm|post|publish|submit|subscribe|install|uninstall|sign out|log out)\\b")
+
+    private fun clickOn(text: String): String {
+        val a = acc() ?: return noAcc
+        if (text.isBlank()) return "Press what?"
+        if (riskyWords.containsMatchIn(text.lowercase())) {
+            pendingScreen = PendingScreen(text, turnCount, System.currentTimeMillis())
+            return "That could send, buy or delete something, so I held it back. Ask the user to say confirm to press \"$text\"."
+        }
+        Thread.sleep(500)
+        return if (a.clickText(text)) "Pressed $text." else "I could not find $text on the screen."
+    }
+
+    private fun confirmScreen(): String {
+        val a = acc() ?: return noAcc
+        val p = pendingScreen ?: return "There is nothing waiting to be confirmed."
+        if (p.turn >= turnCount) return "The user must say confirm in a new message first."
+        if (System.currentTimeMillis() - p.at > 120000L) {
+            pendingScreen = null
+            return "That expired. Please ask again."
+        }
+        val said = lastUserText.lowercase()
+        if (Regex("\\b(don't|do not|cancel|stop|never mind|no)\\b").containsMatchIn(said)) {
+            pendingScreen = null
+            return "Understood, I have not pressed it."
+        }
+        if (!Regex("\\b(confirm|confirmed|yes|go ahead|do it|press it|send it)\\b").containsMatchIn(said)) {
+            return "The user has not said confirm yet."
+        }
+        pendingScreen = null
+        return if (a.clickText(p.text)) "Pressed ${p.text}." else "I could not find ${p.text} on the screen any more."
+    }
+
+    private fun scrollScreen(direction: String): String {
+        val a = acc() ?: return noAcc
+        return if (a.scroll(!direction.lowercase().contains("up"))) "Scrolled." else "I could not scroll here."
+    }
+
+    private fun systemButton(which: String): String {
+        val a = acc() ?: return noAcc
+        return if (a.global(which.lowercase())) "Done." else "I do not know that button."
+    }
+
+    private fun waitSeconds(s: Double): String {
+        Thread.sleep((s.coerceIn(0.5, 10.0) * 1000).toLong())
+        return "Waited."
+    }
+
+    private fun getTextLimited(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 15000
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Jarvis/1.0")
+        return c.inputStream.bufferedReader().use {
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            var total = 0
+            while (total < 400000) {
+                val n = it.read(buf)
+                if (n < 0) break
+                sb.append(buf, 0, n)
+                total += n
+            }
+            sb.toString()
+        }
+    }
+
+    private fun stripHtml(html: String): String {
+        var t = html.replace(Regex("(?is)<(script|style|noscript)[^>]*>.*?</\\1>"), " ")
+        t = t.replace(Regex("(?s)<[^>]+>"), " ")
+        t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+        return t.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun readWebpage(url: String): String {
+        if (!url.startsWith("http")) return "That is not a web address."
+        val t = stripHtml(getTextLimited(url))
+        return if (t.isEmpty()) "The page had no readable text." else t.take(3000)
+    }
+
+    private fun webSearch(q: String): String {
+        if (q.isBlank()) return "What should I search for?"
+        val html = getTextLimited("https://html.duckduckgo.com/html/?q=" + Uri.encode(q))
+        val links = Regex("class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).toList()
+        val snips = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).toList()
+        if (links.isEmpty()) return "I could not search the web right now. Try Wikipedia instead."
+        val sb = StringBuilder()
+        for (i in 0 until minOf(4, links.size)) {
+            var href = links[i].groupValues[1]
+            val m = Regex("uddg=([^&]+)").find(href)
+            if (m != null) href = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
+            val title = stripHtml(links[i].groupValues[2])
+            val snip = if (i < snips.size) stripHtml(snips[i].groupValues[1]) else ""
+            sb.append(i + 1).append(". ").append(title).append(": ").append(snip).append(" (").append(href).append(")\n")
+        }
+        return sb.toString()
+    }
+
+    private fun rulesArray(): JSONArray {
+        return try { JSONArray(prefs.getString("rules", "[]")) } catch (e: Exception) { JSONArray() }
+    }
+
+    private fun addRule(trigger: String, detail: String, action: String): String {
+        if (action.isBlank()) return "What should the rule do?"
+        val t = trigger.lowercase()
+        val kind = when {
+            t.contains("notif") || t.contains("message") -> "notification"
+            t.contains("home") || t.contains("arriv") -> "home"
+            t.contains("time") || t.contains("at") -> "time"
+            else -> return "I can make rules for a time of day, a notification from someone, or arriving home."
+        }
+        var d = detail.trim()
+        if (kind == "time") {
+            val m = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(d) ?: return "Please give the time like 22:00."
+            d = String.format(Locale.US, "%02d:%02d", m.groupValues[1].toInt().coerceIn(0, 23), m.groupValues[2].toInt().coerceIn(0, 59))
+        }
+        if (kind == "notification" && d.isEmpty()) return "Who or which app should the rule watch for?"
+        if (kind == "home" && (prefs.getString("home_ssid", "") ?: "").isEmpty()) {
+            return "First connect to your home Wi-Fi and ask me to remember it as your home network."
+        }
+        val a = rulesArray()
+        a.put(JSONObject().put("id", System.nanoTime()).put("kind", kind).put("value", d).put("action", action).put("last",
