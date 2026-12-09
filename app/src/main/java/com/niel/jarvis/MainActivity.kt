@@ -64,6 +64,10 @@ class MainActivity : Activity() {
     private lateinit var alwaysBtn: Button
     private lateinit var bgBtn: Button
     private lateinit var brain: Brain
+    private var chessDialog: android.app.Dialog? = null
+    private var chessView: ChessView? = null
+    private var chessStatus: TextView? = null
+    private var chessCoach: TextView? = null
     private var pendingUri: Uri? = null
     private var pendingQ = ""
     private val prefs by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
@@ -76,6 +80,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         brain = Brain(this) { reply(it) }
         speaker = Speaker(this, { pauseListening() }, { doneSpeaking() })
+        brain.onChessOpen = { openChess() }
+        brain.onChessChanged = { refreshChess() }
         brain.onSing = { lines ->
             addMsg(lines.joinToString("\n"), false)
             speaker.sing(lines)
@@ -126,6 +132,11 @@ class MainActivity : Activity() {
         tradeBtn.text = "Trading keys (practice account)"
         tradeBtn.setOnClickListener { promptTradeKeys() }
         root.addView(tradeBtn, LinearLayout.LayoutParams(-1, -2))
+
+        val chessBtn = Button(this)
+        chessBtn.text = "Chess"
+        chessBtn.setOnClickListener { openChess() }
+        root.addView(chessBtn, LinearLayout.LayoutParams(-1, -2))
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -357,6 +368,199 @@ class MainActivity : Activity() {
         if (intent?.action == "com.niel.jarvis.TALK") {
             ui.postDelayed({ listen() }, 800)
         }
+    }
+
+    private fun openChess() {
+        if (chessDialog?.isShowing == true) {
+            refreshChess()
+            return
+        }
+        val g = ChessGame.shared
+        val d = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setBackgroundColor(0xFF060D16.toInt())
+        col.setPadding(px(8), px(24), px(8), px(8))
+
+        val status = TextView(this)
+        status.textSize = 16f
+        status.setTextColor(0xFF27C4FF.toInt())
+        status.gravity = Gravity.CENTER
+        col.addView(status, LinearLayout.LayoutParams(-1, -2))
+
+        val view = ChessView(this, g) { m -> humanMoved(m) }
+        col.addView(view, LinearLayout.LayoutParams(-1, -2))
+
+        val coach = TextView(this)
+        coach.textSize = 14f
+        coach.setTextColor(0xFFDFF3FF.toInt())
+        coach.setPadding(px(8), px(8), px(8), px(8))
+        val sc = ScrollView(this)
+        sc.addView(coach)
+        col.addView(sc, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        fun btn(label: String, action: () -> Unit): Button {
+            val bt = Button(this)
+            bt.text = label
+            bt.textSize = 11f
+            bt.setOnClickListener { action() }
+            return bt
+        }
+        row.addView(btn("New") { chessNewDialog() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("Undo") { chessUndoUi() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("Hint") { chessHintUi() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("Teach") { chessTeach() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("Flip") {
+            val v = chessView
+            if (v != null) {
+                v.flipped = !v.flipped
+                v.invalidate()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("Close") { chessDialog?.dismiss() }, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(row, LinearLayout.LayoutParams(-1, -2))
+
+        d.setContentView(col)
+        d.setOnDismissListener {
+            chessDialog = null
+            chessView = null
+        }
+        chessDialog = d
+        chessView = view
+        chessStatus = status
+        chessCoach = coach
+        view.flipped = g.vsComputer && !g.humanWhite
+        d.show()
+        refreshChess()
+    }
+
+    private fun refreshChess() {
+        val v = chessView ?: return
+        val g = ChessGame.shared
+        v.selected = -1
+        v.targets = emptyList()
+        v.invalidate()
+        val st = g.status()
+        val turn = if (g.white) "White" else "Black"
+        chessStatus?.text = when {
+            st.isNotEmpty() && st != "Check." -> st
+            g.vsComputer && g.white != g.humanWhite -> "Jarvis is thinking..."
+            else -> turn + " to move" + (if (st == "Check.") " (check)" else "") +
+                (if (g.vsComputer) " - you are " + (if (g.humanWhite) "white" else "black") else "")
+        }
+    }
+
+    private fun humanMoved(m: Move) {
+        val g = ChessGame.shared
+        if (!g.play(m)) return
+        chessCoach?.text = ""
+        refreshChess()
+        val st = g.status()
+        if (st.isNotEmpty() && st != "Check.") {
+            speak(st)
+            return
+        }
+        if (g.vsComputer) engineReply()
+    }
+
+    private fun engineReply() {
+        val g = ChessGame.shared
+        val n = g.plies()
+        refreshChess()
+        Thread {
+            val r = g.bestMove(g.level)
+            ui.post {
+                if (r != null && g.plies() == n && g.vsComputer && g.white != g.humanWhite && !g.isOver()) {
+                    g.play(r)
+                    chessView?.hint = null
+                    refreshChess()
+                    val st = g.status()
+                    val extra = if (st.isNotEmpty() && st != "Check.") " $st" else ""
+                    speak("I play " + g.lastSpoken() + "." + extra)
+                }
+            }
+        }.start()
+    }
+
+    private fun chessNewDialog() {
+        val items = arrayOf(
+            "Easy - I play white", "Medium - I play white", "Hard - I play white",
+            "Easy - I play black", "Medium - I play black", "Hard - I play black",
+            "Two players on this phone"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("New chess game")
+            .setItems(items) { _, which ->
+                val g = ChessGame.shared
+                g.reset()
+                if (which == 6) {
+                    g.vsComputer = false
+                    g.humanWhite = true
+                } else {
+                    g.vsComputer = true
+                    g.level = (which % 3) + 1
+                    g.humanWhite = which < 3
+                }
+                chessView?.flipped = g.vsComputer && !g.humanWhite
+                chessView?.hint = null
+                chessCoach?.text = ""
+                refreshChess()
+                if (g.vsComputer && !g.humanWhite) engineReply()
+            }
+            .show()
+    }
+
+    private fun chessUndoUi() {
+        val g = ChessGame.shared
+        if (g.plies() == 0) return
+        g.undo()
+        if (g.vsComputer && g.white != g.humanWhite && g.plies() > 0) g.undo()
+        chessView?.hint = null
+        chessCoach?.text = ""
+        refreshChess()
+    }
+
+    private fun chessHintUi() {
+        val g = ChessGame.shared
+        if (g.isOver()) return
+        chessStatus?.text = "Thinking..."
+        Thread {
+            val r = g.bestWithScore(3)
+            ui.post {
+                val m = r.first
+                if (m != null) {
+                    val s = g.sanOf(m)
+                    chessCoach?.text = "Hint: $s"
+                    speak("I would play $s.")
+                }
+                refreshChess()
+                chessView?.hint = m
+                chessView?.invalidate()
+            }
+        }.start()
+    }
+
+    private fun chessTeach() {
+        val g = ChessGame.shared
+        chessCoach?.text = "Jarvis is studying the board..."
+        Thread {
+            val facts = g.coachContext()
+            ui.post {
+                if (brain.busy) {
+                    chessCoach?.text = "One moment, I am still busy."
+                    return@post
+                }
+                val prompt = "You are Jarvis, a friendly chess coach. Use ONLY the facts below and do not invent moves. " +
+                    "Explain the position in simple words, explain the idea behind the engine's best move, " +
+                    "and give one tip for the next move. Keep it under 90 words.\n" + facts
+                brain.ask(prompt) { reply ->
+                    chessCoach?.text = reply
+                    speak(reply)
+                }
+            }
+        }.start()
     }
 
     private fun askGender() {
