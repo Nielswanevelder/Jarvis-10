@@ -2,4 +2,5 @@
 <resources>
     <string name="shortcut_talk">Talk to Jarvis</string>
     <string name="tile_label">Jarvis</string>
+    <string name="access_desc">Lets Jarvis read the screen and press, type and scroll for you when you ask him to.</string>
 </resources>
