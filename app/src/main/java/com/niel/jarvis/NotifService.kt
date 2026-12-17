@@ -25,6 +25,12 @@ class NotifService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         listener?.invoke(sbn)
         driveListener?.invoke(sbn)
+        try { AutoReply.onNotification(applicationContext, sbn) } catch (e: Exception) { }
+        try { RuleQueue.onNotification(applicationContext, sbn) } catch (e: Exception) { }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        try { AutoReply.onNotificationRemoved(applicationContext, sbn) } catch (e: Exception) { }
     }
 
     fun markRead(sbn: StatusBarNotification) {
