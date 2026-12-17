@@ -1,0 +1,234 @@
+package com.niel.jarvis
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Telephony
+import android.service.notification.StatusBarNotification
+import android.telephony.PhoneNumberUtils
+import android.telephony.SmsManager
+import android.util.Log
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * Jarvis answering service.
+ * If someone texts you (SMS or a 1-on-1 WhatsApp chat) and you haven't answered within
+ * DELAY_MINUTES, Jarvis sends them MESSAGE. One auto-reply per person per COOLDOWN_HOURS.
+ * Off by default: say "Jarvis, answering service on".
+ */
+object AutoReplyConfig {
+    const val DELAY_MINUTES = 10L
+    const val COOLDOWN_HOURS = 6L
+    const val MARKER = "Jarvis:"
+    const val MESSAGE =
+        "Jarvis: Welkom to Jarvis answering service. Niël has fallen asleep or is very busy."
+    const val TAG = "JarvisAutoReply"
+}
+
+object AutoReply {
+    const val CH_SMS = "sms"
+    const val CH_WA = "wa"
+    private val WA_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
+
+    // Latest WhatsApp "Reply" action per chat. Needs the app process alive, which the
+    // "Jarvis is listening" foreground service normally guarantees.
+    private val waActions = ConcurrentHashMap<String, Notification.Action>()
+
+    private fun prefs(c: Context) = c.getSharedPreferences("jarvis_autoreply", Context.MODE_PRIVATE)
+    fun isEnabled(c: Context) = prefs(c).getBoolean("enabled", false)
+    fun setEnabled(c: Context, on: Boolean) = prefs(c).edit().putBoolean("enabled", on).apply()
+    private fun lastReply(c: Context, id: String) = prefs(c).getLong("last_$id", 0L)
+    private fun markReplied(c: Context, id: String) =
+        prefs(c).edit().putLong("last_$id", System.currentTimeMillis()).apply()
+
+    /** Used by the "answering_service" tool and the offline command. */
+    fun setFromCommand(ctx: Context, state: String): String {
+        val s = state.lowercase().trim()
+        return when {
+            s == "off" || s == "uit" || s == "false" -> {
+                setEnabled(ctx, false); "Answering service is off."
+            }
+            s == "on" || s == "aan" || s == "true" -> {
+                val missing = missingSmsPermissions(ctx)
+                setEnabled(ctx, true)
+                if (missing.isEmpty()) "Answering service is on."
+                else "Answering service is on, but I still need SMS permission for texts. Allow it in settings."
+            }
+            else -> "Say answering service on, or off."
+        }
+    }
+
+    fun missingSmsPermissions(ctx: Context) = listOf(
+        Manifest.permission.RECEIVE_SMS,
+        Manifest.permission.READ_SMS,
+        Manifest.permission.SEND_SMS
+    ).filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+    /* ---------------- hooks called from NotifService ---------------- */
+
+    fun onNotification(ctx: Context, sbn: StatusBarNotification) {
+        if (sbn.packageName !in WA_PACKAGES) return
+        if (!isEnabled(ctx)) return
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val extras = n.extras
+        if (extras.getBoolean("android.isGroupConversation")) return // skip group chats
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+        if (title == "WhatsApp") return // "3 new messages" summary
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        val reply = n.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() } ?: return
+
+        val key = "${sbn.packageName}|$title"
+        waActions[key] = reply
+        onIncoming(ctx, CH_WA, key, title, text)
+    }
+
+    /** Notification gone = you opened, answered or dismissed that chat, so stay quiet. */
+    fun onNotificationRemoved(ctx: Context, sbn: StatusBarNotification) {
+        if (sbn.packageName !in WA_PACKAGES) return
+        val title = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+        cancel(ctx, CH_WA, "${sbn.packageName}|$title")
+    }
+
+    /* ---------------- timer ---------------- */
+
+    fun onIncoming(ctx: Context, channel: String, key: String, address: String, text: String) {
+        if (!isEnabled(ctx)) return
+        if (text.startsWith(AutoReplyConfig.MARKER)) return // other auto-reply: avoid loops
+        if (!isReplyable(channel, address)) return
+        if (inCooldown(ctx, channel, key)) return
+        // Timer already running for this chat? Keep it; don't restart on every new message.
+        if (pendingIntent(ctx, channel, key, address, 0L, PendingIntent.FLAG_NO_CREATE) != null) return
+
+        val now = System.currentTimeMillis()
+        val pi = pendingIntent(ctx, channel, key, address, now, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
+        ctx.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP, now + AutoReplyConfig.DELAY_MINUTES * 60_000L, pi
+        )
+        Log.d(AutoReplyConfig.TAG, "timer started for $channel/$key")
+    }
+
+    fun cancel(ctx: Context, channel: String, key: String) {
+        val pi = pendingIntent(ctx, channel, key, "", 0L, PendingIntent.FLAG_NO_CREATE) ?: return
+        ctx.getSystemService(AlarmManager::class.java).cancel(pi)
+        pi.cancel()
+    }
+
+    /** Runs when the 10 minutes are up. */
+    fun fire(ctx: Context, channel: String, key: String, address: String, since: Long) {
+        if (!isEnabled(ctx)) return
+        if (inCooldown(ctx, channel, key)) return
+        val sent = when (channel) {
+            CH_SMS -> if (userRepliedBySms(ctx, address, since)) false else sendSms(ctx, address)
+            CH_WA -> waActions.remove(key)?.let { sendWhatsApp(ctx, it) } ?: false
+            else -> false
+        }
+        if (sent) markReplied(ctx, "$channel|$key")
+    }
+
+    /* ---------------- internals ---------------- */
+
+    private fun isReplyable(channel: String, address: String): Boolean {
+        if (channel == CH_WA) return true
+        // Skip alphanumeric senders and short codes (banks, 2FA, promos).
+        return address.none { it.isLetter() } && address.count { it.isDigit() } >= 7
+    }
+
+    private fun inCooldown(ctx: Context, channel: String, key: String) =
+        System.currentTimeMillis() - lastReply(ctx, "$channel|$key") <
+            AutoReplyConfig.COOLDOWN_HOURS * 3_600_000L
+
+    private fun pendingIntent(
+        ctx: Context, channel: String, key: String, address: String, since: Long, flag: Int
+    ): PendingIntent? {
+        val intent = Intent(ctx, AutoReplyAlarmReceiver::class.java).apply {
+            // data makes each chat's PendingIntent unique (extras are ignored when matching)
+            data = Uri.parse("jarvis://autoreply/$channel/${Uri.encode(key)}")
+            putExtra("channel", channel)
+            putExtra("key", key)
+            putExtra("address", address)
+            putExtra("since", since)
+        }
+        return PendingIntent.getBroadcast(ctx, 0, intent, flag or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** True if you texted that person after their message arrived. */
+    private fun userRepliedBySms(ctx: Context, address: String, since: Long): Boolean {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return false
+        ctx.contentResolver.query(
+            Telephony.Sms.Sent.CONTENT_URI,
+            arrayOf(Telephony.Sms.ADDRESS),
+            "${Telephony.Sms.DATE} > ?",
+            arrayOf(since.toString()),
+            null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (PhoneNumberUtils.compare(c.getString(0) ?: "", address)) return true
+            }
+        }
+        return false
+    }
+
+    private fun sendSms(ctx: Context, address: String): Boolean {
+        if (ctx.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return false
+        return try {
+            @Suppress("DEPRECATION")
+            val sm = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java)
+            else SmsManager.getDefault()
+            sm.sendMultipartTextMessage(address, null, sm.divideMessage(AutoReplyConfig.MESSAGE), null, null)
+            true
+        } catch (e: Exception) {
+            Log.e(AutoReplyConfig.TAG, "SMS send failed", e); false
+        }
+    }
+
+    private fun sendWhatsApp(ctx: Context, action: Notification.Action): Boolean = try {
+        val inputs = action.remoteInputs
+        val results = Bundle()
+        inputs.forEach { results.putCharSequence(it.resultKey, AutoReplyConfig.MESSAGE) }
+        val fill = Intent()
+        RemoteInput.addResultsToIntent(inputs, fill, results)
+        action.actionIntent.send(ctx, 0, fill)
+        true
+    } catch (e: Exception) {
+        Log.e(AutoReplyConfig.TAG, "WhatsApp reply failed", e); false
+    }
+}
+
+/** Incoming SMS. */
+class SmsReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        val msgs = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+        val from = msgs.firstOrNull()?.originatingAddress ?: return
+        val body = msgs.joinToString("") { it.messageBody ?: "" }
+        AutoReply.onIncoming(ctx.applicationContext, AutoReply.CH_SMS, from, from, body)
+    }
+}
+
+/** Fires when a chat's 10 minutes are up. */
+class AutoReplyAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val channel = intent.getStringExtra("channel") ?: return
+        val key = intent.getStringExtra("key") ?: return
+        val address = intent.getStringExtra("address") ?: ""
+        val since = intent.getLongExtra("since", 0L)
+        val result = goAsync()
+        Thread {
+            try {
+                AutoReply.fire(ctx.applicationContext, channel, key, address, since)
+            } finally {
+                result.finish()
+            }
+        }.start()
+    }
+}
