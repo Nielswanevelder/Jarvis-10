@@ -244,6 +244,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         a.put(tool("stock_price", "Get the latest share price for a stock ticker symbol like AAPL.", "symbol"))
         a.put(tool("sports_result", "Get the latest match result for a sports team.", "team"))
         a.put(tool("routine", "Run a routine. Names: leaving, bedtime, arriving.", "name"))
+        a.put(tool("answering_service", "Turn the answering service on or off. When on, Jarvis texts back anyone the user has not answered within 10 minutes (SMS and WhatsApp). State is on or off.", "state"))
         a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
         a.put(tool("get_exact_location", "Get the user's exact current location: street address, coordinates and accuracy. Use when asked for the exact location or the address."))
         a.put(tool("sing_song", "Sing a song aloud. Pass the complete lyrics, one line per line break. Only original lyrics or public domain songs.", "lyrics"))
@@ -386,6 +387,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             "stock_price" -> stock(args.optString("symbol", ""))
             "sports_result" -> lastResult(args.optString("team", ""))
             "routine" -> routine(args.optString("name", ""))
+            "answering_service" -> AutoReply.setFromCommand(ctx, args.optString("state", ""))
             "play_music" -> playMusic(args.optString("query", ""), args.optString("service", ""))
             "get_exact_location" -> exactLocationText()
             "sing_song" -> singSong(args.optString("lyrics", ""))
@@ -1044,6 +1046,9 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
             return "Today is " + java.text.SimpleDateFormat("EEEE d MMMM", Locale.ENGLISH).format(java.util.Date()) + "."
         }
 
+        Regex("^(?:turn\\s+)?(?:the\\s+)?(?:answering service|antwoorddienst)\\s+(on|off|aan|uit)$").matchEntire(t)?.let {
+            return runTool("answering_service", args("state" to it.groupValues[1]))
+        }
         Regex("^(?:open|launch|start)\\s+(.+)$").matchEntire(t)?.let {
             return runTool("open_app", args("app" to it.groupValues[1]))
         }
@@ -1957,11 +1962,4 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         var d = detail.trim()
         if (kind == "time") {
             val m = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(d) ?: return "Please give the time like 22:00."
-            d = String.format(Locale.US, "%02d:%02d", m.groupValues[1].toInt().coerceIn(0, 23), m.groupValues[2].toInt().coerceIn(0, 59))
-        }
-        if (kind == "notification" && d.isEmpty()) return "Who or which app should the rule watch for?"
-        if (kind == "home" && (prefs.getString("home_ssid", "") ?: "").isEmpty()) {
-            return "First connect to your home Wi-Fi and ask me to remember it as your home network."
-        }
-        val a = rulesArray()
-        a.put(JSONObject().put("id", System.nanoTime()).put("kind", kind).put("value", d).put("action", action).put("last",
+            d = String.format(Locale.US, "%02d:%02d", m.groupValues[1].toInt().c
