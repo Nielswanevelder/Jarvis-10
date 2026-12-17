@@ -45,6 +45,7 @@ class ListenService : Service() {
                     if (msg.isNotEmpty()) {
                         ui.post { if (!speaking && !brain.busy) speakText(msg) }
                     }
+                    ui.post { if (!speaking && !brain.busy) brain.runDueRules { speakText(it) } }
                 }
             }
             syncDrive()
