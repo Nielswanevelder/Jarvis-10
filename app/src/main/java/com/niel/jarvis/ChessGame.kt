@@ -701,7 +701,7 @@ class ChessGame {
         val bm = r.first
         if (bm != null) {
             sb.append("Engine best move: ").append(g.san(bm, legal)).append(". Evaluation: ").append(g.scoreText(r.second)).append(".\n")
-        {
+        }
         return sb.toString()
     }
 }
