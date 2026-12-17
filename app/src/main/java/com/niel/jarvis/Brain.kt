@@ -24,12 +24,12 @@ import java.net.URL
 import java.util.Locale
 import kotlin.concurrent.thread
 
-class Brain(private val ctx: Context, private val say: (String) -> Unit) {
+class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
 
-    private val ui = Handler(Looper.getMainLooper())
-    private val prefs = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-    private val history = JSONArray()
-    private var model: String? = null
+    internal val ui = Handler(Looper.getMainLooper())
+    internal val prefs = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+    internal val history = JSONArray()
+    internal var model: String? = null
 
     @Volatile
     var busy = false
@@ -45,10 +45,10 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     var onSpeakIn: ((String, String) -> Unit)? = null
 
     @Volatile
-    private var interpA: Pair<String, String>? = null
+    internal var interpA: Pair<String, String>? = null
 
     @Volatile
-    private var interpB: Pair<String, String>? = null
+    internal var interpB: Pair<String, String>? = null
 
     private class PendingScreen(val text: String, val turn: Int, val at: Long)
 
@@ -56,10 +56,10 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     private var pendingScreen: PendingScreen? = null
 
     @Volatile
-    private var atHome = false
+    internal var atHome = false
 
     @Volatile
-    private var homeInit = false
+    internal var homeInit = false
 
     @Volatile
     private var pendingForeign: Pair<String, String>? = null
@@ -166,7 +166,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
     }
 
-    private fun http(url: String, key: String, body: String?): String {
+    internal fun http(url: String, key: String, body: String?): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = if (body == null) "GET" else "POST"
         c.setRequestProperty("Authorization", "Bearer $key")
@@ -184,7 +184,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         return text
     }
 
-    private fun pickModel(key: String): String {
+    internal fun pickModel(key: String): String {
         val data = JSONObject(http("https://api.groq.com/openai/v1/models", key, null)).getJSONArray("data")
         val ids = ArrayList<String>()
         for (i in 0 until data.length()) ids.add(data.getJSONObject(i).getString("id"))
@@ -193,117 +193,6 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         }
         val bad = Regex("whisper|guard|tts|orpheus|playai|compound|embed|safeguard|distil", RegexOption.IGNORE_CASE)
         return ids.firstOrNull { !bad.containsMatchIn(it) } ?: throw Exception("no chat models available")
-    }
-
-    private fun tool(name: String, desc: String, vararg params: String): JSONObject {
-        val props = JSONObject()
-        val req = JSONArray()
-        for (raw in params) {
-            val p = raw.removeSuffix("?")
-            val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days" || p == "level"
-            props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
-            if (!raw.endsWith("?")) req.put(p)
-        }
-        val fn = JSONObject()
-            .put("name", name)
-            .put("description", desc)
-            .put("parameters", JSONObject().put("type", "object").put("properties", props).put("required", req))
-        return JSONObject().put("type", "function").put("function", fn)
-    }
-
-    private fun toolDefs(): JSONArray {
-        val a = JSONArray()
-        a.put(tool("get_time", "Get the current local date and time."))
-        a.put(tool("set_timer", "Start a countdown timer. The app announces when it ends.", "seconds"))
-        a.put(tool("open_app", "Open an installed app on this phone by its name, for example Spotify.", "app"))
-        a.put(tool("call_contact", "Call a person from the phone contacts by name, or a phone number.", "name"))
-        a.put(tool("send_text", "Send an SMS text message to a contact by name, or a phone number.", "name", "message"))
-        a.put(tool("get_weather", "Get the current temperature and weather where the user is."))
-        a.put(tool("get_location", "Get the town or city where the user currently is."))
-        a.put(tool("read_notifications", "Read out the notifications currently on the phone."))
-        a.put(tool("whatsapp_message", "Open a WhatsApp chat with a contact and prepare a message. The user taps send.", "name", "message"))
-        a.put(tool("set_alarm", "Set an alarm at a time of day using 24 hour clock values.", "hour", "minute"))
-        a.put(tool("navigate", "Start navigation to a place or address in Google Maps.", "destination"))
-        a.put(tool("save_note", "Save a short note for the user to read back later.", "text"))
-        a.put(tool("read_notes", "Read out all the saved notes."))
-        a.put(tool("clear_notes", "Delete all saved notes."))
-        a.put(tool("get_calendar", "Read the user's calendar events for today and tomorrow."))
-        a.put(tool("add_event", "Add a calendar event. Day is today or tomorrow. Hour and minute use a 24 hour clock.", "title", "hour", "minute", "day"))
-        a.put(tool("get_news", "Read the top news headlines."))
-        a.put(tool("morning_briefing", "Give a morning briefing with the weather, calendar and notifications."))
-        a.put(tool("reply_to_message", "Reply to the last message notification that Jarvis read out.", "message"))
-        a.put(tool("set_reminder", "Remind the user after a number of minutes. Jarvis speaks the reminder aloud when it is due.", "minutes", "text"))
-        a.put(tool("list_add", "Add an item to a list. The list is shopping or todo.", "list", "item"))
-        a.put(tool("list_read", "Read out a list. The list is shopping or todo.", "list"))
-        a.put(tool("list_remove", "Remove or tick off an item from a list.", "list", "item"))
-        a.put(tool("list_clear", "Empty a whole list.", "list"))
-        a.put(tool("remember_fact", "Remember a lasting fact about the user, such as a preference or a name.", "fact"))
-        a.put(tool("forget_fact", "Forget a remembered fact about the user.", "fact"))
-        a.put(tool("look", "Take a photo with the phone camera and describe what is in it. Use when the user asks what they are looking at.", "question?"))
-        a.put(tool("currency_rate", "Convert an amount between two currencies using three letter codes like USD and EUR.", "from", "to", "amount?"))
-        a.put(tool("stock_price", "Get the latest share price for a stock ticker symbol like AAPL.", "symbol"))
-        a.put(tool("sports_result", "Get the latest match result for a sports team.", "team"))
-        a.put(tool("routine", "Run a routine. Names: leaving, bedtime, arriving.", "name"))
-        a.put(tool("answering_service", "Turn the answering service on or off. When on, Jarvis texts back anyone the user has not answered within 10 minutes (SMS and WhatsApp). State is on or off.", "state"))
-        a.put(tool("play_music", "Search for music in Spotify or YouTube. Service is spotify or youtube.", "query", "service?"))
-        a.put(tool("get_exact_location", "Get the user's exact current location: street address, coordinates and accuracy. Use when asked for the exact location or the address."))
-        a.put(tool("sing_song", "Sing a song aloud. Pass the complete lyrics, one line per line break. Only original lyrics or public domain songs.", "lyrics"))
-        a.put(tool("trading_account", "Show the practice trading account: cash, buying power and total value."))
-        a.put(tool("trading_positions", "List the open positions in the practice trading account."))
-        a.put(tool("prepare_order", "Prepare a market order in the practice trading account. Side is buy or sell and quantity is a whole number of shares. This does not place it.", "symbol", "quantity", "side"))
-        a.put(tool("confirm_order", "Place the prepared order. Only call this after the user has said confirm in a new message."))
-        a.put(tool("cancel_order", "Cancel the prepared order without placing it."))
-        a.put(tool("share_location", "Send the user's current location as a Google Maps link to a contact by text message or WhatsApp.", "name", "via?"))
-        a.put(tool("save_parking", "Remember where the user parked the car, using the current location."))
-        a.put(tool("find_parking", "Start walking directions back to the saved parking spot."))
-        a.put(tool("search_wikipedia", "Look something up on Wikipedia and give a short summary.", "query"))
-        a.put(tool("say_in_language", "Say a translated phrase aloud in another language. Pass the translated text and the language name.", "text", "language"))
-        a.put(tool("add_expense", "Log money the user spent.", "amount", "category?", "note?"))
-        a.put(tool("expense_summary", "Total of the logged spending. Period is today, week, month or all.", "period?"))
-        a.put(tool("journal_add", "Add an entry to the user's journal.", "text"))
-        a.put(tool("journal_read", "Read recent journal entries.", "days?"))
-        a.put(tool("habit_log", "Log that the user did a habit today, for example working out.", "habit"))
-        a.put(tool("habit_check", "Count how often the user did a habit recently.", "habit", "days?"))
-        a.put(tool("set_personality", "Change Jarvis's personality, for example sarcastic, calm, cheerful or butler.", "mode"))
-        a.put(tool("calculate", "Calculate a maths expression exactly, for example 12 * (3 + 4) or 15 percent of 80.", "expression"))
-        a.put(tool("convert_units", "Convert between units such as km and miles, kg and pounds, celsius and fahrenheit, litres and gallons.", "value", "from", "to"))
-        a.put(tool("birthdays", "List upcoming birthdays from the contacts.", "days?"))
-        a.put(tool("recent_calls", "Read the recent call log. Which is missed or all.", "which?"))
-        a.put(tool("set_drive_mode", "Turn drive mode on or off. In drive mode notifications are read aloud in Background mode.", "mode"))
-        a.put(tool("set_proactive", "Turn proactive alerts on or off. These are low battery and upcoming event alerts in Background mode.", "mode"))
-        a.put(tool("set_morning_briefing", "Set the time of the automatic daily morning briefing in Background mode. Use hour -1 to turn it off.", "hour", "minute"))
-        a.put(tool("read_screen", "Read the text and buttons currently on the phone screen. Needs screen control to be enabled."))
-        a.put(tool("click_on", "Press a button or item on the screen by its visible text.", "text"))
-        a.put(tool("type_text", "Type text into the text box on the screen.", "text"))
-        a.put(tool("scroll_screen", "Scroll the screen. Direction is down or up.", "direction"))
-        a.put(tool("system_button", "Press a system button: back, home, recents, notifications or quick settings.", "which"))
-        a.put(tool("wait_seconds", "Wait a few seconds, for example for an app to open.", "seconds"))
-        a.put(tool("confirm_screen_action", "Press the button that was held back. Only call this after the user has said confirm in a new message."))
-        a.put(tool("web_search", "Search the web and get the top results with short snippets.", "query"))
-        a.put(tool("read_webpage", "Read the text of a web page from its address.", "url"))
-        a.put(tool("add_rule", "Create an automatic rule that runs while Background mode is on. Trigger is time, notification or home. Detail is a 24 hour time like 22:00, or the name of the person or app for notification, or empty for home. Action is a command Jarvis should carry out.", "trigger", "detail?", "action"))
-        a.put(tool("list_rules", "List the automatic rules."))
-        a.put(tool("remove_rule", "Remove an automatic rule by its number or a word from it.", "which"))
-        a.put(tool("set_home_wifi", "Save the Wi-Fi network the phone is connected to right now as the home network."))
-        a.put(tool("teach_skill", "Teach Jarvis a custom command. Name is what the user will say and steps is what to do, in plain words.", "name", "steps"))
-        a.put(tool("forget_skill", "Forget a custom command.", "name"))
-        a.put(tool("list_skills", "List the custom commands Jarvis has been taught."))
-        a.put(tool("start_interpreter", "Start live interpreter mode between two languages.", "language_a", "language_b"))
-        a.put(tool("stop_interpreter", "Stop live interpreter mode."))
-        a.put(tool("show_learned_memory", "Read out what Jarvis has learned about the user."))
-        a.put(tool("clear_learned_memory", "Forget everything Jarvis has automatically learned about the user."))
-        a.put(tool("decline_call", "Decline or hang up the phone call that is ringing right now."))
-        a.put(tool("set_title", "Set how to address the user. The title is sir or miss.", "title"))
-        a.put(tool("forget_conversation", "Forget the saved conversation history and clear the chat."))
-        a.put(tool("set_email", "Save the user's email address for emailing notes to themselves.", "address"))
-        a.put(tool("email_me", "Open an email to the user with their notes, lists, facts or conversation so they are saved in Gmail. What is notes, lists, conversation or everything.", "what?"))
-        a.put(tool("chess_open", "Open the chess board on the screen."))
-        a.put(tool("chess_new", "Start a new chess game. Color is white or black for the user. Level is 1 easy, 2 medium or 3 hard. Players is one or two.", "color?", "level?", "players?"))
-        a.put(tool("chess_move", "Play the user's chess move, for example e4, knight to f3 or castle kingside. Jarvis replies automatically.", "move"))
-        a.put(tool("chess_hint", "Suggest a good chess move for the side to move."))
-        a.put(tool("chess_explain", "Get the facts about the current chess position so you can coach the user."))
-        a.put(tool("chess_undo", "Take back the last chess move."))
-        return a
     }
 
     private fun runChat(key: String): String {
@@ -1401,7 +1290,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         return if (ex.isEmpty()) "I found $title but no summary." else "$title. $ex"
     }
 
-    private fun langTag(l: String): String {
+    internal fun langTag(l: String): String {
         val x = l.lowercase().trim()
         val map = mapOf(
             "spanish" to "es", "french" to "fr", "german" to "de", "dutch" to "nl", "italian" to "it",
@@ -1544,76 +1433,6 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
     private fun personalityText(): String {
         val m = prefs.getString("personality", "") ?: ""
         return if (m.isEmpty()) "" else " Your personality is $m. Keep it fun but still helpful."
-    }
-
-    private class ExprParser(val s: String) {
-        var i = 0
-
-        fun parse(): Double {
-            val v = expr()
-            skip()
-            if (i < s.length) throw Exception("I could not read that expression")
-            return v
-        }
-
-        private fun skip() {
-            while (i < s.length && s[i] == ' ') i++
-        }
-
-        private fun expr(): Double {
-            var v = term()
-            while (true) {
-                skip()
-                if (i < s.length && s[i] == '+') { i++; v += term() }
-                else if (i < s.length && s[i] == '-') { i++; v -= term() }
-                else break
-            }
-            return v
-        }
-
-        private fun term(): Double {
-            var v = power()
-            while (true) {
-                skip()
-                if (i < s.length && s[i] == '*') { i++; v *= power() }
-                else if (i < s.length && s[i] == '/') { i++; v /= power() }
-                else break
-            }
-            return v
-        }
-
-        private fun power(): Double {
-            val base = unary()
-            skip()
-            if (i < s.length && s[i] == '^') {
-                i++
-                return Math.pow(base, power())
-            }
-            return base
-        }
-
-        private fun unary(): Double {
-            skip()
-            if (i < s.length && s[i] == '-') { i++; return -unary() }
-            if (i < s.length && s[i] == '+') { i++; return unary() }
-            return atom()
-        }
-
-        private fun atom(): Double {
-            skip()
-            if (i < s.length && s[i] == '(') {
-                i++
-                val v = expr()
-                skip()
-                if (i >= s.length || s[i] != ')') throw Exception("missing bracket")
-                i++
-                return v
-            }
-            val start = i
-            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
-            if (start == i) throw Exception("I could not read that expression")
-            return s.substring(start, i).toDouble()
-        }
     }
 
     private fun calculate(expression: String): String {
@@ -1896,57 +1715,7 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         return "Waited."
     }
 
-    private fun getTextLimited(url: String): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000
-        c.readTimeout = 15000
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Jarvis/1.0")
-        return c.inputStream.bufferedReader().use {
-            val sb = StringBuilder()
-            val buf = CharArray(8192)
-            var total = 0
-            while (total < 400000) {
-                val n = it.read(buf)
-                if (n < 0) break
-                sb.append(buf, 0, n)
-                total += n
-            }
-            sb.toString()
-        }
-    }
-
-    private fun stripHtml(html: String): String {
-        var t = html.replace(Regex("(?is)<(script|style|noscript)[^>]*>.*?</\\1>"), " ")
-        t = t.replace(Regex("(?s)<[^>]+>"), " ")
-        t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
-        return t.replace(Regex("\\s+"), " ").trim()
-    }
-
-    private fun readWebpage(url: String): String {
-        if (!url.startsWith("http")) return "That is not a web address."
-        val t = stripHtml(getTextLimited(url))
-        return if (t.isEmpty()) "The page had no readable text." else t.take(3000)
-    }
-
-    private fun webSearch(q: String): String {
-        if (q.isBlank()) return "What should I search for?"
-        val html = getTextLimited("https://html.duckduckgo.com/html/?q=" + Uri.encode(q))
-        val links = Regex("class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).toList()
-        val snips = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).toList()
-        if (links.isEmpty()) return "I could not search the web right now. Try Wikipedia instead."
-        val sb = StringBuilder()
-        for (i in 0 until minOf(4, links.size)) {
-            var href = links[i].groupValues[1]
-            val m = Regex("uddg=([^&]+)").find(href)
-            if (m != null) href = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
-            val title = stripHtml(links[i].groupValues[2])
-            val snip = if (i < snips.size) stripHtml(snips[i].groupValues[1]) else ""
-            sb.append(i + 1).append(". ").append(title).append(": ").append(snip).append(" (").append(href).append(")\n")
-        }
-        return sb.toString()
-    }
-
-    private fun rulesArray(): JSONArray {
+    internal fun rulesArray(): JSONArray {
         return try { JSONArray(prefs.getString("rules", "[]")) } catch (e: Exception) { JSONArray() }
     }
 
@@ -1962,4 +1731,23 @@ class Brain(private val ctx: Context, private val say: (String) -> Unit) {
         var d = detail.trim()
         if (kind == "time") {
             val m = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(d) ?: return "Please give the time like 22:00."
-            d = String.format(Locale.US, "%02d:%02d", m.groupValues[1].toInt().c
+            d = String.format(Locale.US, "%02d:%02d", m.groupValues[1].toInt().coerceIn(0, 23), m.groupValues[2].toInt().coerceIn(0, 59))
+        }
+        if (kind == "notification" && d.isEmpty()) return "Who or which app should the rule watch for?"
+        if (kind == "home" && (prefs.getString("home_ssid", "") ?: "").isEmpty()) {
+            return "First connect to your home Wi-Fi and ask me to remember it as your home network."
+        }
+        val a = rulesArray()
+        synchronized(RuleQueue.lock) {
+            a.put(JSONObject().put("id", System.nanoTime()).put("kind", kind).put("value", d).put("action", action).put("last", 0L))
+            prefs.edit().putString("rules", a.toString()).apply()
+        }
+        val what = when (kind) {
+            "time" -> "every day at $d"
+            "notification" -> "when a notification from $d arrives"
+            else -> "when you arrive home"
+        }
+        return "Rule saved: $what, I will $action. It runs while Background mode is on."
+    }
+
+}
