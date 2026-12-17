@@ -1,0 +1,334 @@
+package com.niel.jarvis
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+// Jarvis features that live outside Brain.kt so that no single file passes GitHub's 100,000 character editor limit.
+
+private val ruleBacklog = java.util.concurrent.ConcurrentLinkedDeque<String>()
+
+internal fun Brain.ruleLabel(r: JSONObject): String {
+    val action = r.optString("action")
+    return when (r.optString("kind")) {
+        "time" -> "at " + r.optString("value") + ": " + action
+        "notification" -> "when a notification from " + r.optString("value") + " arrives: " + action
+        else -> "when you arrive home: $action"
+    }
+}
+
+internal fun Brain.listRules(): String {
+    val a = rulesArray()
+    if (a.length() == 0) return "You have no automatic rules."
+    val sb = StringBuilder()
+    for (i in 0 until a.length()) sb.append(i + 1).append(". ").append(ruleLabel(a.getJSONObject(i))).append(". ")
+    return sb.toString().trim()
+}
+
+internal fun Brain.removeRule(which: String): String {
+    val w = which.trim().lowercase()
+    if (w.isEmpty()) return "Which rule should I remove?"
+    synchronized(RuleQueue.lock) {
+        val a = rulesArray()
+        val num = w.toIntOrNull()
+        var idx = -1
+        if (num != null) {
+            if (num < 1 || num > a.length()) return "There is no rule number $num."
+            idx = num - 1
+        } else {
+            for (i in 0 until a.length()) {
+                if (ruleLabel(a.getJSONObject(i)).lowercase().contains(w)) { idx = i; break }
+            }
+        }
+        if (idx < 0) return "I could not find a rule like that."
+        val label = ruleLabel(a.getJSONObject(idx))
+        a.remove(idx)
+        prefs.edit().putString("rules", a.toString()).apply()
+        return "Removed the rule: $label."
+    }
+}
+
+internal fun Brain.currentSsid(): String {
+    return try {
+        val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        @Suppress("DEPRECATION")
+        val raw = wm.connectionInfo?.ssid ?: ""
+        val t = raw.trim('"')
+        if (t == "<unknown ssid>" || t == "0x") "" else t
+    } catch (e: Exception) {
+        ""
+    }
+}
+
+internal fun Brain.setHomeWifi(): String {
+    val s = currentSsid()
+    if (s.isEmpty()) return "I could not read the Wi-Fi name. Connect to your home Wi-Fi and make sure location permission is allowed."
+    prefs.edit().putString("home_ssid", s).apply()
+    return "Saved $s as your home network."
+}
+
+
+/** Actions of rules that are due right now (time, arriving home, and queued notification rules). */
+fun Brain.dueRuleActions(): List<String> {
+    val out = ArrayList<String>()
+    synchronized(RuleQueue.lock) {
+        val rules = rulesArray()
+        val queue = try { JSONArray(prefs.getString("rule_queue", "[]")) } catch (e: Exception) { JSONArray() }
+        if (rules.length() == 0 && queue.length() == 0) return out
+        val now = java.util.Calendar.getInstance()
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now.time)
+        val nowMin = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+
+        var hasHome = false
+        for (i in 0 until rules.length()) if (rules.getJSONObject(i).optString("kind") == "home") hasHome = true
+        var arrived = false
+        if (hasHome) {
+            val home = prefs.getString("home_ssid", "") ?: ""
+            val ssid = currentSsid()
+            val nowHome = home.isNotEmpty() && ssid == home
+            if (!homeInit) {
+                homeInit = true
+                atHome = nowHome
+            } else {
+                arrived = nowHome && !atHome
+                atHome = nowHome
+            }
+        }
+
+        var changed = false
+        for (i in 0 until rules.length()) {
+            val r = rules.getJSONObject(i)
+            val action = r.optString("action")
+            when (r.optString("kind")) {
+                "time" -> {
+                    val v = r.optString("value")
+                    if (v.length == 5) {
+                        val target = (v.substring(0, 2).toIntOrNull() ?: 0) * 60 + (v.substring(3, 5).toIntOrNull() ?: 0)
+                        val last = r.optLong("last", 0L)
+                        val lastDay = if (last > 0L) java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(last)) else ""
+                        if (nowMin - target in 0..10 && lastDay != today) {
+                            out.add(action)
+                            r.put("last", System.currentTimeMillis())
+                            changed = true
+                        }
+                    }
+                }
+                "home" -> if (arrived) {
+                    out.add(action)
+                    r.put("last", System.currentTimeMillis())
+                    changed = true
+                }
+            }
+        }
+        for (i in 0 until queue.length()) out.add(queue.optString(i))
+        val edit = prefs.edit()
+        if (queue.length() > 0) edit.remove("rule_queue")
+        if (changed) edit.putString("rules", rules.toString())
+        edit.apply()
+    }
+    return out
+}
+
+/** Called from the background service tick: carries out due rules one at a time. */
+fun Brain.runDueRules(speak: (String) -> Unit) {
+    for (a in dueRuleActions()) if (a.isNotBlank()) ruleBacklog.add(a)
+    nextRule(speak)
+}
+
+internal fun Brain.nextRule(speak: (String) -> Unit) {
+    val a = ruleBacklog.pollFirst() ?: return
+    if (busy) {
+        ruleBacklog.addFirst(a)
+        ui.postDelayed({ nextRule(speak) }, 4000)
+        return
+    }
+    ask(a) { r ->
+        speak(r)
+        ui.postDelayed({ nextRule(speak) }, 2000)
+    }
+}
+
+// ---- custom skills ----
+
+internal fun Brain.skillsObj(): JSONObject {
+    return try { JSONObject(prefs.getString("skills", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+}
+
+internal fun Brain.teachSkill(name: String, steps: String): String {
+    val n = name.trim().lowercase()
+    if (n.isEmpty() || steps.isBlank()) return "Tell me the command name and what it should do."
+    val o = skillsObj()
+    o.put(n, steps.trim())
+    prefs.edit().putString("skills", o.toString()).apply()
+    return "Learned. When you say \"$n\", I will ${steps.trim()}."
+}
+
+internal fun Brain.forgetSkill(name: String): String {
+    val n = name.trim().lowercase()
+    if (n.isEmpty()) return "Which command should I forget?"
+    val o = skillsObj()
+    val k = o.keys().asSequence().firstOrNull { it == n } ?: o.keys().asSequence().firstOrNull { it.contains(n) }
+        ?: return "I do not know a command called $name."
+    o.remove(k)
+    prefs.edit().putString("skills", o.toString()).apply()
+    return "Forgotten: $k."
+}
+
+internal fun Brain.listSkills(): String {
+    val o = skillsObj()
+    if (o.length() == 0) return "You have not taught me any custom commands yet."
+    return "I know these commands: " + o.keys().asSequence().joinToString(", ") + "."
+}
+
+internal fun Brain.skillsText(): String {
+    val o = skillsObj()
+    if (o.length() == 0) return ""
+    val parts = o.keys().asSequence().map { "\"" + it + "\" means " + o.optString(it) }.joinToString("; ")
+    return " The user has taught you custom commands. When the user says one of them, carry it out with your tools: " + parts.take(1500) + "."
+}
+
+// ---- learned memory ----
+
+internal fun Brain.learnedText(): String {
+    val l = (prefs.getString("learned", "") ?: "").trim()
+    return if (l.isEmpty()) "" else " What you have learned about the user over time: $l"
+}
+
+internal fun Brain.learnedRead(): String {
+    val l = (prefs.getString("learned", "") ?: "").trim()
+    return if (l.isEmpty()) "I have not learned anything about you yet." else "Here is what I have learned. " + l.replace("\n", ". ")
+}
+
+internal fun Brain.updateLearned(key: String) {
+    try {
+        if (model == null) model = pickModel(key)
+        val sb = StringBuilder()
+        for (i in maxOf(0, history.length() - 12) until history.length()) {
+            val m = history.getJSONObject(i)
+            if (m.optString("role") == "user") sb.append("- ").append(m.optString("content").take(300)).append("\n")
+        }
+        if (sb.isEmpty()) return
+        val old = (prefs.getString("learned", "") ?: "").trim()
+        val sys = "You keep a short private profile of the user for a voice assistant. Given the current profile and the user's recent messages, return an updated profile of at most 8 short lines about lasting preferences, habits, interests and routines. Never include passwords, payment details, ID numbers, health details or other sensitive data. Keep useful old lines and drop outdated ones. Reply with only the lines."
+        val msgs = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", sys))
+            .put(JSONObject().put("role", "user").put("content", "Current profile:\n" + (if (old.isEmpty()) "(empty)" else old) + "\n\nRecent messages:\n" + sb))
+        val body = JSONObject().put("model", model).put("max_tokens", 250).put("messages", msgs)
+        val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
+        val text = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "").trim()
+        if (text.isNotEmpty()) prefs.edit().putString("learned", text.take(800)).apply()
+    } catch (e: Exception) {
+    }
+}
+
+// ---- interpreter ----
+
+internal fun Brain.startInterpreter(a: String, b: String): String {
+    if (a.isBlank() || b.isBlank()) return "Which two languages should I interpret between?"
+    interpA = Pair(a.trim(), langTag(a))
+    interpB = Pair(b.trim(), langTag(b))
+    return "Interpreter mode is on between ${a.trim()} and ${b.trim()}. Say stop interpreting to end it."
+}
+
+internal fun Brain.interpret(key: String, q: String, ia: Pair<String, String>, ib: Pair<String, String>): Pair<String, String>? {
+    if (model == null) model = pickModel(key)
+    val sys = "You are a live interpreter between ${ia.first} (A) and ${ib.first} (B). If the user's message is in ${ia.first}, translate it into ${ib.first}. If it is in ${ib.first}, translate it into ${ia.first}. Reply in exactly this format: the first line is A or B, the language you translated into; the following lines are only the translation, with no comments."
+    val msgs = JSONArray()
+        .put(JSONObject().put("role", "system").put("content", sys))
+        .put(JSONObject().put("role", "user").put("content", q))
+    val body = JSONObject().put("model", model).put("max_tokens", 300).put("messages", msgs)
+    val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
+    val raw = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "").trim()
+    val nl = raw.indexOf('\n')
+    val first = if (nl > 0) raw.substring(0, nl).trim().uppercase() else ""
+    val text: String
+    val tag: String
+    if (first == "A" || first == "B") {
+        text = raw.substring(nl + 1).trim()
+        tag = if (first == "A") ia.second else ib.second
+    } else {
+        text = raw
+        tag = ib.second
+    }
+    return if (text.isEmpty()) null else Pair(text, tag)
+}
+
+// ---- chess by voice (shares the board with the Chess screen) ----
+
+internal fun Brain.chessChanged() {
+    ui.post { onChessChanged?.invoke() }
+}
+
+internal fun Brain.chessOpen(): String {
+    ui.post { onChessOpen?.invoke() }
+    return "Opening the chess board."
+}
+
+internal fun Brain.chessNew(color: String, level: Int, players: String): String {
+    val g = ChessGame.shared
+    g.reset()
+    val two = players.lowercase().let { it.contains("two") || it == "2" }
+    if (two) {
+        g.vsComputer = false
+        g.humanWhite = true
+    } else {
+        g.vsComputer = true
+        g.level = level.coerceIn(1, 3)
+        g.humanWhite = !color.lowercase().contains("black")
+    }
+    ui.post { onChessOpen?.invoke() }
+    if (g.vsComputer && !g.humanWhite) {
+        val m = g.bestMove(g.level)
+        if (m != null) {
+            g.play(m)
+            chessChanged()
+            return "New game. You are black. I open with " + g.lastSpoken() + "."
+        }
+    }
+    chessChanged()
+    return if (two) "New two player game. White to move." else "New game. You are " + (if (g.humanWhite) "white" else "black") + ", level " + g.level + ". Your move."
+}
+
+internal fun Brain.chessMove(move: String): String {
+    val g = ChessGame.shared
+    if (g.isOver()) return g.status().ifEmpty { "The game is over. Start a new one." }
+    if (g.vsComputer && g.white != g.humanWhite) return "It is not the user's turn yet."
+    val m = g.parseMove(move)
+    if (m == null) {
+        val legal = g.legalMoves().map { g.sanOf(it) }
+        return "I could not read that move. Legal moves: " + legal.joinToString(", ")
+    }
+    if (!g.play(m)) return "That move is not legal."
+    val mine = g.lastSpoken()
+    chessChanged()
+    val st = g.status()
+    if (st.isNotEmpty() && st != "Check.") return "You played $mine. $st"
+    if (!g.vsComputer) return "Played $mine." + (if (st == "Check.") " Check." else "") + (if (g.white) " White to move." else " Black to move.")
+    val r = g.bestMove(g.level) ?: return "You played $mine."
+    g.play(r)
+    chessChanged()
+    val st2 = g.status()
+    val extra = if (st2.isNotEmpty() && st2 != "Check.") " $st2" else if (st2 == "Check.") " Check." else ""
+    return "You played $mine. I play " + g.lastSpoken() + "." + extra
+}
+
+internal fun Brain.chessHint(): String {
+    val g = ChessGame.shared
+    if (g.isOver()) return g.status().ifEmpty { "The game is over." }
+    val m = g.bestWithScore(3).first ?: return "I have no suggestion."
+    return "A good move is " + g.sanOf(m) + "."
+}
+
+internal fun Brain.chessExplain(): String {
+    return ChessGame.shared.coachContext()
+}
+
+internal fun Brain.chessUndo(): String {
+    val g = ChessGame.shared
+    if (g.plies() == 0) return "There is nothing to take back."
+    g.undo()
+    if (g.vsComputer && g.white != g.humanWhite && g.plies() > 0) g.undo()
+    chessChanged()
+    return "Move taken back."
+}
