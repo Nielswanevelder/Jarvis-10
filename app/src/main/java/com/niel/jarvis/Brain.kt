@@ -264,6 +264,9 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "get_news" -> news()
             "morning_briefing" -> briefing()
             "reply_to_message" -> replyToMessage(args.optString("message", ""))
+            "suggest_replies" -> suggestReplies()
+            "send_suggested_reply" -> sendSuggestedReply(args.optString("choice", ""))
+            "share_list" -> shareList(args.optString("list", ""), args.optString("name", ""))
             "set_reminder" -> setReminder(args.optDouble("minutes", 1.0), args.optString("text", ""))
             "list_add" -> listAdd(args.optString("list", ""), args.optString("item", ""))
             "list_read" -> listRead(args.optString("list", ""))
@@ -633,6 +636,51 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         val last = NotifService.lastReplyable
         if (svc == null || last == null) return "I have no message to reply to."
         return if (svc.replyTo(last, msg)) "Reply sent." else "I could not reply to that one."
+    }
+
+    // ---- smart replies: suggest a few short answers to the last message Jarvis read out ----
+
+    @Volatile
+    private var suggestedReplies: List<String> = emptyList()
+
+    private fun suggestReplies(): String {
+        val last = NotifService.lastReplyable ?: return "I have no message to reply to."
+        val text = last.notification.extras.getCharSequence("android.text")?.toString()?.trim() ?: ""
+        val who = last.notification.extras.getCharSequence("android.title")?.toString() ?: "them"
+        if (text.isEmpty()) return "That message has no text I can answer."
+        val sys = "You suggest short replies to a text message. Give exactly three replies, each under 12 words, in the same language as the message, one per line, with no numbers, bullets or comments. Make them natural and friendly, with a different tone in each: one yes, one no or later, one a polite question or thank you."
+        val msgs = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", sys))
+            .put(JSONObject().put("role", "user").put("content", "Message from $who: $text"))
+        if (model == null) model = pickModel(prefs.getString("key", "") ?: "")
+        val body = JSONObject().put("model", model).put("max_tokens", 120).put("messages", msgs)
+        val raw = JSONObject(http("https://api.groq.com/openai/v1/chat/completions", prefs.getString("key", "") ?: "", body.toString()))
+            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
+        val options = raw.lines().map { it.trim().trimStart('-', '*', '•', ' ').replace(Regex("^\\d+[.)]\\s*"), "") }
+            .filter { it.isNotEmpty() }.take(3)
+        if (options.isEmpty()) return "I could not think of replies for that one."
+        suggestedReplies = options
+        return "You can reply with: " + options.mapIndexed { i, s -> "${i + 1}, $s" }.joinToString(". ") + ". Say send number one, or say something else."
+    }
+
+    private fun sendSuggestedReply(choice: String): String {
+        val c = choice.lowercase().trim()
+        val map = mapOf("one" to 1, "1" to 1, "first" to 1, "two" to 2, "2" to 2, "second" to 2, "three" to 3, "3" to 3, "third" to 3)
+        val idx = map[c.replace("send ", "").replace("number ", "").trim()] ?: return "Which reply should I send: one, two or three?"
+        val text = suggestedReplies.getOrNull(idx - 1) ?: return "I have no suggested replies. Ask me to suggest replies first."
+        suggestedReplies = emptyList()
+        return replyToMessage(text)
+    }
+
+    // ---- shared lists: text a shopping or to-do list to a contact ----
+
+    private fun shareList(list: String, name: String): String {
+        if (name.isBlank()) return "Who should I send the list to?"
+        val key = listKey(list)
+        val a = listsObj().optJSONArray(key)
+        if (a == null || a.length() == 0) return "Your $key list is empty."
+        val items = (0 until a.length()).joinToString("\n") { "- " + a.optString(it) }
+        return sendText(name, "Your $key list:\n$items")
     }
 
     private fun remindersArray(): JSONArray {
