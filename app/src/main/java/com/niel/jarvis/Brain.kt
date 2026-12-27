@@ -200,7 +200,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         val msgs = JSONArray(history.toString())
         for (round in 0 until 12) {
             val all = JSONArray()
-            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + "." + factsText() + " Address the user as " + title() + " now and then." + personalityText() + skillsText() + learnedText()))
+            all.put(JSONObject().put("role", "system").put("content", persona + " Today is " + java.text.SimpleDateFormat("EEEE d MMMM yyyy HH:mm", Locale.ENGLISH).format(java.util.Date()) + ". The right greeting now is " + timeGreeting() + ", and when the user says hi or hello, greet them with that." + factsText() + " Address the user as " + title() + " now and then." + personalityText() + skillsText() + learnedText()))
             for (k in 0 until msgs.length()) all.put(msgs.get(k))
             val body = JSONObject()
                 .put("model", model)
@@ -620,8 +620,19 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         return "Top headlines. " + titles.joinToString(". ") + "."
     }
 
+    // Greeting that matches the phone's clock: morning, afternoon, evening or night.
+    private fun timeGreeting(): String {
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return when (h) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..20 -> "Good evening"
+            else -> "Good night"
+        }
+    }
+
     private fun briefing(): String {
-        val sb = StringBuilder("Good morning, " + title() + ". ")
+        val sb = StringBuilder(timeGreeting() + ", " + title() + ". ")
         sb.append(try { weather() } catch (e: Exception) { "" }).append(" ")
         sb.append(calendarSummary()).append(" ")
         val bd = birthdayText(0)
@@ -866,7 +877,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
                     calendarSummary() + " Do not forget your keys, wallet and phone."
             n.contains("night") || n.contains("bed") -> {
                 val pending = remindersArray().length()
-                "Good night, " + title() + ". " + calendarSummary() + (if (pending > 0) " You have $pending reminders pending." else "")
+                timeGreeting() + ", " + title() + ". " + calendarSummary() + (if (pending > 0) " You have $pending reminders pending." else "")
             }
             n.contains("home") || n.contains("arriv") -> "Welcome home, " + title() + ". " + notificationSummary()
             else -> "I do not know a routine called $name."
@@ -1656,7 +1667,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             val diff = nowMin - btMin
             if (diff in 0..15 && (prefs.getString("briefing_done", "") ?: "") != today) {
                 prefs.edit().putString("briefing_done", today).apply()
-                out.append(try { briefing() } catch (e: Exception) { "Good morning." }).append(" ")
+                out.append(try { briefing() } catch (e: Exception) { timeGreeting() + "." }).append(" ")
             }
         }
 
