@@ -140,9 +140,18 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
                 }
                 return@thread
             }
+            doneResults.clear()
             val reply = try {
                 runChat(key)
             } catch (e: Exception) {
+                if (doneResults.isNotEmpty()) {
+                    // The action already happened; only the wording of the reply failed. Report what was done.
+                    val done = doneResults.joinToString(" ").take(600) +
+                        " I could not reach my server to finish replying, so check before asking again."
+                    history.put(JSONObject().put("role", "assistant").put("content", done))
+                    saveHistory()
+                    done
+                } else {
                 if (history.length() > 0) history.remove(history.length() - 1)
                 val msg = e.message ?: ""
                 val netProblem = e is java.io.IOException || msg.startsWith("429") || msg.startsWith("5")
@@ -150,6 +159,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
                     try { offline(q) } catch (e2: Exception) { "Sorry, that failed: ${e2.message}" }
                 } else {
                     "Sorry, that failed: $msg"
+                }
                 }
             }
             busy = false
@@ -195,7 +205,11 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         return ids.firstOrNull { !bad.containsMatchIn(it) } ?: throw Exception("no chat models available")
     }
 
+    // Results of the actions already carried out for the current request.
+    private val doneResults = java.util.Collections.synchronizedList(ArrayList<String>())
+
     private fun runChat(key: String): String {
+        doneResults.clear()
         if (model == null) model = pickModel(key)
         val msgs = JSONArray(history.toString())
         for (round in 0 until 12) {
@@ -224,6 +238,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
                 val args = try { JSONObject(fn.optString("arguments", "{}")) } catch (e: Exception) { JSONObject() }
                 toolsRan = true
                 val result = try { runTool(fn.getString("name"), args) } catch (e: Exception) { "Error: ${e.message}" }
+                doneResults.add(result)
                 msgs.put(
                     JSONObject().put("role", "tool")
                         .put("tool_call_id", call.getString("id"))
