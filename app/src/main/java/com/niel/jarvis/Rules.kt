@@ -614,7 +614,7 @@ internal fun tool(name: String, desc: String, vararg params: String): JSONObject
     val req = JSONArray()
     for (raw in params) {
         val p = raw.removeSuffix("?")
-        val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days" || p == "level"
+        val numeric = p == "seconds" || p == "hour" || p == "minute" || p == "minutes" || p == "amount" || p == "quantity" || p == "value" || p == "days" || p == "level" || p == "percent"
         props.put(p, JSONObject().put("type", if (numeric) "number" else "string"))
         if (!raw.endsWith("?")) req.put(p)
     }
@@ -665,6 +665,11 @@ internal fun Brain.toolDefs(): JSONArray {
     a.put(tool("battery_status", "Report the battery level, whether it is charging, and the free storage space."))
     a.put(tool("next_alarm", "Say when the next alarm will ring and how long until then."))
     a.put(tool("next_meeting", "Say what the next calendar event is and how long until it starts."))
+    a.put(tool("set_volume", "Change the phone volume. Stream is media, ring, alarm or call. Action is up, down, mute, unmute or max. Percent is an exact level from 0 to 100 if the user gives one.", "stream?", "action?", "percent?"))
+    a.put(tool("media_control", "Control the music or video that is playing. Action is play, pause, next or previous.", "action"))
+    a.put(tool("set_brightness", "Change the screen brightness. Action is up, down or max. Percent is an exact level from 0 to 100 if the user gives one.", "action?", "percent?"))
+    a.put(tool("screen_action", "Lock the phone or take a screenshot. Action is lock or screenshot.", "action"))
+    a.put(tool("connection_panel", "Open the Wi-Fi or Bluetooth controls so the user can switch them. Which is wifi or bluetooth.", "which"))
     a.put(tool("suggest_replies", "Suggest three short replies to the last message Jarvis read out, and read them aloud."))
     a.put(tool("send_suggested_reply", "Send one of the suggested replies. Choice is one, two or three.", "choice"))
     a.put(tool("share_list", "Text the user's shopping or to-do list to a contact by SMS. List is shopping or todo. Name is the contact.", "list", "name"))

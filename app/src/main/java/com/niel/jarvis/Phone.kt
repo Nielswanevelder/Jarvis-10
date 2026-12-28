@@ -140,4 +140,108 @@ object PhoneTools {
         }
         return "Your next alarm is at $at, in $left."
     }
+
+    /** stream: media, ring, alarm or call. action: up, down, mute, unmute, or use percent (0-100). */
+    fun volume(ctx: Context, stream: String, action: String, percent: Int): String {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val w = stream.lowercase()
+        val id = when {
+            w.contains("ring") || w.contains("notif") -> AudioManager.STREAM_RING
+            w.contains("alarm") -> AudioManager.STREAM_ALARM
+            w.contains("call") -> AudioManager.STREAM_VOICE_CALL
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val name = when (id) {
+            AudioManager.STREAM_RING -> "Ring"
+            AudioManager.STREAM_ALARM -> "Alarm"
+            AudioManager.STREAM_VOICE_CALL -> "Call"
+            else -> "Media"
+        }
+        return try {
+            val a = action.lowercase()
+            val max = am.getStreamMaxVolume(id)
+            val step = (max / 5).coerceAtLeast(1)
+            val now = am.getStreamVolume(id)
+            when {
+                percent in 0..100 -> am.setStreamVolume(id, Math.round(max * percent / 100f), AudioManager.FLAG_SHOW_UI)
+                a.contains("unmute") -> am.adjustStreamVolume(id, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                a.contains("mute") -> am.adjustStreamVolume(id, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                a.contains("down") || a.contains("lower") -> am.setStreamVolume(id, (now - step).coerceAtLeast(0), AudioManager.FLAG_SHOW_UI)
+                a.contains("max") || a.contains("full") -> am.setStreamVolume(id, max, AudioManager.FLAG_SHOW_UI)
+                else -> am.setStreamVolume(id, (now + step).coerceAtMost(max), AudioManager.FLAG_SHOW_UI)
+            }
+            "$name volume is at ${am.getStreamVolume(id) * 100 / max} percent."
+        } catch (e: Exception) {
+            "I could not change that volume. It may need Do Not Disturb access."
+        }
+    }
+
+    /** action: play, pause, next or previous, sent to whatever player is active. */
+    fun media(ctx: Context, action: String): String {
+        val a = action.lowercase()
+        val (code, said) = when {
+            a.contains("next") || a.contains("skip") -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT to "Next track."
+            a.contains("prev") || a.contains("back") -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS to "Previous track."
+            a.contains("pause") || a.contains("stop") -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE to "Paused."
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY to "Playing."
+        }
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+        return said
+    }
+
+    fun brightness(ctx: Context, action: String, percent: Int): String {
+        if (!Settings.System.canWrite(ctx)) {
+            open(ctx, Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName)))
+            return "I need permission to change system settings. Switch it on for Jarvis, then ask me again."
+        }
+        return try {
+            val cr = ctx.contentResolver
+            val now = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val a = action.lowercase()
+            val value = when {
+                percent in 0..100 -> 255 * percent / 100
+                a.contains("down") || a.contains("lower") || a.contains("dim") -> now - 51
+                a.contains("max") || a.contains("full") -> 255
+                else -> now + 51
+            }.coerceIn(10, 255)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, value)
+            "Brightness is at ${value * 100 / 255} percent."
+        } catch (e: Exception) {
+            "I could not change the brightness."
+        }
+    }
+
+    /** action: lock or screenshot. Uses the accessibility service (Android 9 and newer). */
+    fun screenAction(action: String): String {
+        if (android.os.Build.VERSION.SDK_INT < 28) return "This Android version does not allow that."
+        val s = JarvisAccessibility.instance
+            ?: return "Switch Jarvis on under Accessibility in your phone settings first."
+        return if (action.lowercase().contains("shot")) {
+            // wait a moment so the spoken reply does not get in the way
+            ui.postDelayed({ s.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) }, 800L)
+            "Taking a screenshot."
+        } else {
+            if (s.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) "Phone locked."
+            else "I could not lock the phone."
+        }
+    }
+
+    fun connectionPanel(ctx: Context, which: String): String {
+        val bt = which.lowercase().contains("blue")
+        val intent = if (bt) Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        else if (android.os.Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_WIFI)
+        else Intent(Settings.ACTION_WIFI_SETTINGS)
+        val label = if (bt) "Bluetooth" else "Wi-Fi"
+        return if (open(ctx, intent)) "I have opened the $label controls for you." else "I could not open the $label controls."
+    }
+
+    private fun open(ctx: Context, intent: Intent): Boolean = try {
+        ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (e: Exception) {
+        false
+    }
 }
