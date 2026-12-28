@@ -661,7 +661,7 @@ internal fun Brain.toolDefs(): JSONArray {
     a.put(tool("torch", "Turn the phone flashlight on or off. State is on or off.", "state"))
     a.put(tool("find_phone", "Ring the phone loudly for 30 seconds so the user can find it, even on silent."))
     a.put(tool("stop_ringing", "Stop the find my phone ringing."))
-    a.put(tool("do_not_disturb", "Turn Do Not Disturb on or off. State is on or off. Minutes is how long it stays on, or 0 until turned off.", "state", "minutes?"))
+    a.put(tool("set_do_not_disturb", "Silence the phone with Do Not Disturb, or turn it off. Use for silence, mute, quiet and do not disturb requests. State is on or off. Minutes is how long it stays on, or 0 until turned off.", "state", "minutes?"))
     a.put(tool("battery_status", "Report the battery level, whether it is charging, and the free storage space."))
     a.put(tool("next_alarm", "Say when the next alarm will ring and how long until then."))
     a.put(tool("next_meeting", "Say what the next calendar event is and how long until it starts."))
