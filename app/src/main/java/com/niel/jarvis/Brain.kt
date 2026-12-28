@@ -264,6 +264,13 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "get_news" -> news()
             "morning_briefing" -> briefing()
             "reply_to_message" -> replyToMessage(args.optString("message", ""))
+            "torch" -> PhoneTools.torch(ctx, !args.optString("state", "on").lowercase().contains("off"))
+            "find_phone" -> PhoneTools.findPhone(ctx)
+            "stop_ringing" -> PhoneTools.stopFinding(ctx)
+            "do_not_disturb" -> PhoneTools.doNotDisturb(ctx, !args.optString("state", "on").lowercase().contains("off"), args.optDouble("minutes", 0.0).toInt())
+            "battery_status" -> PhoneTools.batteryAndStorage(ctx)
+            "next_alarm" -> PhoneTools.nextAlarm(ctx)
+            "next_meeting" -> nextMeeting()
             "suggest_replies" -> suggestReplies()
             "send_suggested_reply" -> sendSuggestedReply(args.optString("choice", ""))
             "share_list" -> shareList(args.optString("list", ""), args.optString("name", ""))
@@ -591,6 +598,43 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             }
         }
         return if (count == 0) "You have nothing on your calendar until tomorrow night." else "Your calendar. $sb"
+    }
+
+    private fun nextMeeting(): String {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED)
+            return "I need calendar permission."
+        val start = System.currentTimeMillis()
+        val end = start + 7L * 24L * 3600L * 1000L
+        val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+        android.content.ContentUris.appendId(uri, start)
+        android.content.ContentUris.appendId(uri, end)
+        val c = ctx.contentResolver.query(
+            uri.build(),
+            arrayOf(
+                android.provider.CalendarContract.Instances.TITLE,
+                android.provider.CalendarContract.Instances.BEGIN,
+                android.provider.CalendarContract.Instances.ALL_DAY
+            ),
+            null, null,
+            android.provider.CalendarContract.Instances.BEGIN + " ASC"
+        )
+        c?.use {
+            while (it.moveToNext()) {
+                if (it.getInt(2) == 1) continue
+                val begin = it.getLong(1)
+                if (begin < start) continue
+                val title = it.getString(0) ?: "An event"
+                val mins = ((begin - start) / 60000L).coerceAtLeast(0L)
+                val left = when {
+                    mins >= 1440 -> "in " + (mins / 1440) + " days"
+                    mins >= 60 -> "in " + (mins / 60) + " hours and " + (mins % 60) + " minutes"
+                    else -> "in $mins minutes"
+                }
+                val at = java.text.SimpleDateFormat("EEEE HH:mm", Locale.getDefault()).format(java.util.Date(begin))
+                return "Your next event is $title, $left, on $at."
+            }
+        }
+        return "You have nothing coming up in the next week."
     }
 
     private fun addEvent(title: String, hour: Int, minute: Int, day: String): String {
