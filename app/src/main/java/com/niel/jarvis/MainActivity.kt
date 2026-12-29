@@ -92,73 +92,120 @@ class MainActivity : Activity() {
         }
         ui.postDelayed({ readNotifications() }, 1500)
 
+        window.statusBarColor = 0xFF060D16.toInt()
+        window.navigationBarColor = 0xFF060D16.toInt()
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(0xFF060D16.toInt())
-        root.setPadding(px(12), px(12), px(12), px(12))
+        root.setPadding(px(16), px(12), px(16), px(12))
         root.fitsSystemWindows = true
 
         val title = TextView(this)
         title.text = "J A R V I S"
         title.setTextColor(0xFF27C4FF.toInt())
-        title.textSize = 16f
+        title.textSize = 22f
         title.gravity = Gravity.CENTER
-        title.typeface = Typeface.DEFAULT_BOLD
+        title.typeface = Typeface.create("sans-serif-light", Typeface.BOLD)
+        title.setShadowLayer(18f, 0f, 0f, 0xAA27C4FF.toInt())
+        title.setPadding(0, px(6), 0, px(10))
         root.addView(title, LinearLayout.LayoutParams(-1, -2))
 
+        val line = View(this)
+        line.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0x0027C4FF, 0xFF27C4FF.toInt(), 0x0027C4FF))
+        root.addView(line, LinearLayout.LayoutParams(-1, px(1)))
+
         scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
         logBox = LinearLayout(this)
         logBox.orientation = LinearLayout.VERTICAL
+        logBox.setPadding(0, px(8), 0, px(8))
         scroll.addView(logBox, FrameLayout.LayoutParams(-1, -2))
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        fun half(): LinearLayout.LayoutParams {
+            val lp = LinearLayout.LayoutParams(0, -1, 1f)
+            lp.setMargins(px(4), px(4), px(4), px(4))
+            return lp
+        }
+        fun pair(first: Button, second: Button) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.addView(first, half())
+            r.addView(second, half())
+            root.addView(r, LinearLayout.LayoutParams(-1, px(60)))
+        }
+
         val mic = Button(this)
-        mic.text = "Tap to talk"
+        mic.text = "\uD83C\uDF99  Tap to talk"
         mic.setOnClickListener { listen() }
-        root.addView(mic, LinearLayout.LayoutParams(-1, px(64)))
+        style(mic, 0xFF27C4FF.toInt(), 0xFF04121F.toInt(), 30)
+        mic.textSize = 18f
+        mic.typeface = Typeface.DEFAULT_BOLD
+        val micLp = LinearLayout.LayoutParams(-1, px(60))
+        micLp.setMargins(px(4), px(6), px(4), px(6))
+        root.addView(mic, micLp)
 
         alwaysOn = prefs.getBoolean("always", false)
         alwaysBtn = Button(this)
+        toggleStyle(alwaysBtn)
         alwaysBtn.text = if (alwaysOn) "Always listening: ON (say Jarvis)" else "Always listening: OFF"
         alwaysBtn.setOnClickListener { setAlways(!alwaysOn) }
-        root.addView(alwaysBtn, LinearLayout.LayoutParams(-1, -2))
 
         bgBtn = Button(this)
+        toggleStyle(bgBtn)
         bgBtn.text = if (prefs.getBoolean("bg", false)) "Background mode: ON" else "Background mode: OFF"
         bgBtn.setOnClickListener { setBackground(!prefs.getBoolean("bg", false)) }
-        root.addView(bgBtn, LinearLayout.LayoutParams(-1, -2))
-
-        val tradeBtn = Button(this)
-        tradeBtn.text = "Trading keys (practice account)"
-        tradeBtn.setOnClickListener { promptTradeKeys() }
-        root.addView(tradeBtn, LinearLayout.LayoutParams(-1, -2))
+        pair(alwaysBtn, bgBtn)
 
         val chessBtn = Button(this)
-        chessBtn.text = "Chess"
+        chessBtn.text = "\u265E  Chess"
         chessBtn.setOnClickListener { openChess() }
-        root.addView(chessBtn, LinearLayout.LayoutParams(-1, -2))
+        style(chessBtn, 0xFF0F1D2C.toInt(), 0xFFDFF3FF.toInt(), 16)
+        val tradeBtn = Button(this)
+        tradeBtn.text = "Trading keys (practice)"
+        tradeBtn.setOnClickListener { promptTradeKeys() }
+        style(tradeBtn, 0xFF0F1D2C.toInt(), 0xFFDFF3FF.toInt(), 16)
+        pair(chessBtn, tradeBtn)
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
         input = EditText(this)
         input.hint = "Or type here"
+        input.textSize = 16f
         input.setTextColor(Color.WHITE)
-        input.setHintTextColor(Color.GRAY)
+        input.setHintTextColor(0xFF6F8AA0.toInt())
         input.setSingleLine(true)
         input.imeOptions = EditorInfo.IME_ACTION_SEND
         input.setOnEditorActionListener { _, a, _ ->
             if (a == EditorInfo.IME_ACTION_SEND) { send(); true } else false
         }
-        row.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        val keyBtn = Button(this)
-        keyBtn.text = "Key"
-        keyBtn.setOnClickListener { promptKey(null) }
-        row.addView(keyBtn, LinearLayout.LayoutParams(-2, -2))
-        val voiceBtn = Button(this)
-        voiceBtn.text = "Voice"
-        voiceBtn.setOnClickListener { promptVoiceKey() }
-        row.addView(voiceBtn, LinearLayout.LayoutParams(-2, -2))
-        root.addView(row, LinearLayout.LayoutParams(-1, -2))
+        val box = GradientDrawable()
+        box.cornerRadius = px(24).toFloat()
+        box.setColor(0xFF0F1D2C.toInt())
+        box.setStroke(px(1), 0xFF1F4A66.toInt())
+        input.background = box
+        input.setPadding(px(18), 0, px(18), 0)
+        val inputLp = LinearLayout.LayoutParams(0, px(48), 1f)
+        inputLp.setMargins(px(4), 0, px(4), 0)
+        row.addView(input, inputLp)
+        fun small(label: String, click: () -> Unit) {
+            val b = Button(this)
+            b.text = label
+            b.setOnClickListener { click() }
+            style(b, 0xFF0F1D2C.toInt(), 0xFF27C4FF.toInt(), 24)
+            b.minWidth = 0
+            b.minimumWidth = 0
+            b.setPadding(px(14), 0, px(14), 0)
+            val lp = LinearLayout.LayoutParams(-2, px(48))
+            lp.setMargins(px(4), 0, px(4), 0)
+            row.addView(b, lp)
+        }
+        small("Key") { promptKey(null) }
+        small("Voice") { promptVoiceKey() }
+        val rowLp = LinearLayout.LayoutParams(-1, -2)
+        rowLp.setMargins(0, px(6), 0, 0)
+        root.addView(row, rowLp)
 
         setContentView(root)
         requestPermissions(
@@ -194,6 +241,32 @@ class MainActivity : Activity() {
         speaker.speak(t, true)
     }
 
+    /** Rounded, flat button with a touch ripple. */
+    private fun style(b: Button, fill: Int, textColor: Int, radius: Int) {
+        val shape = GradientDrawable()
+        shape.cornerRadius = px(radius).toFloat()
+        shape.setColor(fill)
+        b.background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x5527C4FF), shape, null)
+        b.setTextColor(textColor)
+        b.isAllCaps = false
+        b.textSize = 14f
+        b.stateListAnimator = null
+    }
+
+    /** A button that lights up whenever its label says ON. */
+    private fun toggleStyle(b: Button) {
+        style(b, 0xFF0F1D2C.toInt(), 0xFF8FA9BF.toInt(), 16)
+        b.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(t: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(t: android.text.Editable?) {
+                val on = t?.contains(": ON") == true
+                style(b, if (on) 0xFF12506E.toInt() else 0xFF0F1D2C.toInt(), if (on) Color.WHITE else 0xFF8FA9BF.toInt(), 16)
+                b.textSize = 13f
+            }
+        })
+    }
+
     private fun addMsg(text: String, me: Boolean): TextView {
         val tv = TextView(this)
         tv.text = text
@@ -203,7 +276,8 @@ class MainActivity : Activity() {
         tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
         val bg = GradientDrawable()
         bg.cornerRadius = px(14).toFloat()
-        bg.setColor(if (me) 0xFF12324A.toInt() else 0xFF0F1D2C.toInt())
+        bg.setColor(if (me) 0xFF14506E.toInt() else 0xFF0F1D2C.toInt())
+        if (!me) bg.setStroke(px(1), 0xFF1F4A66.toInt())
         tv.background = bg
         val lp = LinearLayout.LayoutParams(-2, -2)
         lp.gravity = if (me) Gravity.END else Gravity.START
