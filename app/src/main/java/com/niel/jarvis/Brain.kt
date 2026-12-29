@@ -302,6 +302,10 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "remember_fact" -> rememberFact(args.optString("fact", ""))
             "forget_fact" -> forgetFact(args.optString("fact", ""))
             "look" -> look(args.optString("question", ""))
+            "scan_text", "scan_and_read", "read_text" -> look("SCAN:" + args.optString("translate_to", ""))
+            "start_meeting", "record_meeting", "start_recording" -> MeetingService.start(ctx)
+            "stop_meeting", "stop_recording" -> MeetingService.stop(ctx)
+            "meeting_summary", "get_meeting_summary" -> MeetingService.lastSummary(ctx)
             "currency_rate" -> currency(args.optString("from", "USD"), args.optString("to", "EUR"), args.optDouble("amount", 1.0))
             "stock_price" -> stock(args.optString("symbol", ""))
             "sports_result" -> lastResult(args.optString("team", ""))
@@ -971,7 +975,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
     private fun look(q: String): String {
         val cb = onCameraRequest ?: return "I can only use the camera while the Jarvis app is open on screen."
         ui.post { cb(q) }
-        return "Opening the camera. Take the photo and I will describe it."
+        return if (q.startsWith("SCAN:")) "Opening the camera. Take a clear photo of the text." else "Opening the camera. Take the photo and I will describe it."
     }
 
     fun describePhoto(bytes: ByteArray, question: String, done: (String) -> Unit) {
@@ -994,32 +998,47 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         val data = JSONObject(http("https://api.groq.com/openai/v1/models", key, null)).getJSONArray("data")
         val ids = ArrayList<String>()
         for (i in 0 until data.length()) ids.add(data.getJSONObject(i).getString("id"))
-        val vm = ids.firstOrNull { it.contains("scout") }
-            ?: ids.firstOrNull { it.contains("llama-4") }
+        val vm = ids.firstOrNull { it == "qwen/qwen3.8-27b" }
+            ?: ids.firstOrNull { it.startsWith("qwen/qwen3.") }
             ?: ids.firstOrNull { it.contains("vision") }
             ?: throw Exception("no vision model on your Groq account")
         val bounds = BitmapFactory.Options()
         bounds.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        val scan = question.startsWith("SCAN:")
+        val limit = if (scan) 2200 else 1280
         var sample = 1
-        while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) sample *= 2
+        while (bounds.outWidth / sample > limit || bounds.outHeight / sample > limit) sample *= 2
         val opts = BitmapFactory.Options()
         opts.inSampleSize = sample
         val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: throw Exception("could not read the photo")
         val bos = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.JPEG, 80, bos)
         val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
-        val ask = if (question.isBlank()) "Describe what you see." else question
+        val lang = if (scan) question.removePrefix("SCAN:").trim() else ""
+        val ask = when {
+            scan && lang.isNotEmpty() -> "Read the text in this photo and translate it into $lang. Reply with only the translation."
+            scan -> "Read all the text in this photo exactly as written. Reply with only the text. If there is none, say there is no text."
+            question.isBlank() -> "Describe what you see."
+            else -> question
+        }
         val content = JSONArray()
-            .put(JSONObject().put("type", "text").put("text", ask + " Answer in one or two short sentences."))
+            .put(JSONObject().put("type", "text").put("text", if (scan) ask else ask + " Answer in one or two short sentences."))
             .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))
         val body = JSONObject()
             .put("model", vm)
-            .put("max_tokens", 300)
+            .put("max_completion_tokens", if (scan) 3000 else 1000)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
-        val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
+        val url = "https://api.groq.com/openai/v1/chat/completions"
+        val resp = try {
+            http(url, key, JSONObject(body.toString()).put("reasoning_effort", "none").toString())
+        } catch (e: Exception) {
+            if (e.message?.startsWith("400") != true) throw e
+            http(url, key, body.toString()) // model does not accept that setting
+        }
         val m = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-        return if (m.isNull("content")) "I could not tell." else m.getString("content").trim()
+        val out = if (m.isNull("content")) "" else m.getString("content").replace(Regex("(?s)<think>.*?</think>"), "").trim()
+        return out.ifEmpty { "I could not tell." }
     }
 
     private fun numberOf(w: String): Int? {
@@ -1058,6 +1077,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             return "Today is " + java.text.SimpleDateFormat("EEEE d MMMM", Locale.ENGLISH).format(java.util.Date()) + "."
         }
 
+        if (t == "stop recording" || t == "stop the recording" || t == "stop meeting") return runTool("stop_meeting", JSONObject())
         Regex("^(?:turn\\s+)?(?:the\\s+)?(?:answering service|antwoorddienst)\\s+(on|off|aan|uit)$").matchEntire(t)?.let {
             return runTool("answering_service", args("state" to it.groupValues[1]))
         }

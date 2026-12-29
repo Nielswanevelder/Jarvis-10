@@ -67,6 +67,10 @@
             android:exported="false"
             android:foregroundServiceType="microphone"/>
         <service
+            android:name=".MeetingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
+        <service
             android:name=".JarvisAccessibility"
             android:exported="true"
             android:label="Jarvis"

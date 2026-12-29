@@ -711,6 +711,7 @@ class MainActivity : Activity() {
 
     private fun startAlways() {
         if (!alwaysOn || speaking || brain.busy || listeningActive) return
+        if (MeetingService.recording) { restartSoon(5000); return }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Toast.makeText(this, "Speech recognition is not available on this phone.", Toast.LENGTH_LONG).show()

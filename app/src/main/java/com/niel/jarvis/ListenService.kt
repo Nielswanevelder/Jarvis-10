@@ -150,6 +150,7 @@ class ListenService : Service() {
 
     private fun startListening() {
         if (!running || speaking || brain.busy || listeningActive) return
+        if (MeetingService.recording) { restartSoon(5000); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         if (recognizer == null) {
             val r = SpeechRecognizer.createSpeechRecognizer(this)
