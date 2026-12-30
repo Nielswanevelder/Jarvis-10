@@ -137,7 +137,7 @@ class MainActivity : Activity() {
 
         val mic = Button(this)
         mic.text = "\uD83C\uDF99  Tap to talk"
-        mic.setOnClickListener { listen() }
+        mic.setOnClickListener { speaker.stop(); listen() }
         style(mic, 0xFF27C4FF.toInt(), 0xFF04121F.toInt(), 30)
         mic.textSize = 18f
         mic.typeface = Typeface.DEFAULT_BOLD
@@ -166,6 +166,14 @@ class MainActivity : Activity() {
         tradeBtn.setOnClickListener { promptTradeKeys() }
         style(tradeBtn, 0xFF0F1D2C.toInt(), 0xFFDFF3FF.toInt(), 16)
         pair(chessBtn, tradeBtn)
+
+        val lineBtn = Button(this)
+        lineBtn.text = "Jarvis phone line"
+        lineBtn.setOnClickListener { Calls.setup(this) }
+        style(lineBtn, 0xFF0F1D2C.toInt(), 0xFFDFF3FF.toInt(), 16)
+        val lineLp = LinearLayout.LayoutParams(-1, px(48))
+        lineLp.setMargins(px(4), px(4), px(4), px(4))
+        root.addView(lineBtn, lineLp)
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -665,7 +673,12 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // follow-up window: for a few seconds after a reply, no need to say "Jarvis" again
+    private var followUp = false
+    private var followUntil = 0L
+
     private fun ask(q: String) {
+        followUp = true
         if (brain.busy) return
         if (!brain.hasKey()) {
             promptKey { ask(q) }
@@ -747,6 +760,10 @@ class MainActivity : Activity() {
 
     private fun doneSpeaking() {
         speaking = false
+        if (followUp) {
+            followUp = false
+            followUntil = System.currentTimeMillis() + 9000L
+        }
         if (alwaysOn) ui.postDelayed({ startAlways() }, 500)
     }
 
@@ -861,7 +878,13 @@ class MainActivity : Activity() {
             return
         }
         val idx = t.indexOf("jarvis")
-        if (idx < 0) return
+        if (idx < 0) {
+            if (System.currentTimeMillis() < followUntil) {
+                followUntil = 0L
+                if (t !in listOf("stop", "thank you", "thanks", "never mind", "okay")) ask(text)
+            }
+            return
+        }
         if (t.contains("daddy") && t.contains("home")) {
             val n = brain.notificationSummary()
             reply("Welcome home, " + brain.title() + ". All systems are online. " + n)

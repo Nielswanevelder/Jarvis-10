@@ -72,6 +72,15 @@ class Speaker(
         }
     }
 
+    /** Stop talking right away. */
+    fun stop() {
+        ui.post {
+            queue.clear()
+            stopCurrent()
+            onIdle()
+        }
+    }
+
     fun shutdown() {
         stopCurrent()
         queue.clear()

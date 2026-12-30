@@ -140,6 +140,10 @@ class ListenService : Service() {
 
     private fun doneSpeaking() {
         speaking = false
+        if (followUp) {
+            followUp = false
+            followUntil = System.currentTimeMillis() + 9000L
+        }
         if (running) ui.postDelayed({ startListening() }, 500)
     }
 
@@ -189,7 +193,12 @@ class ListenService : Service() {
         recognizer?.startListening(i)
     }
 
+    // follow-up window: for a few seconds after a reply, no need to say "Jarvis" again
+    private var followUp = false
+    private var followUntil = 0L
+
     private fun runCommand(cmd: String) {
+        followUp = true
         brain.ask(cmd) { reply -> speakText(reply) }
     }
 
@@ -202,7 +211,13 @@ class ListenService : Service() {
             return
         }
         val idx = t.indexOf("jarvis")
-        if (idx < 0) return
+        if (idx < 0) {
+            if (System.currentTimeMillis() < followUntil) {
+                followUntil = 0L
+                if (t !in listOf("stop", "thank you", "thanks", "never mind", "okay")) runCommand(text)
+            }
+            return
+        }
         if (t.contains("daddy") && t.contains("home")) {
             speakText("Welcome home, " + brain.title() + ". All systems are online. " + brain.notificationSummary())
             return

@@ -679,6 +679,7 @@ internal fun Brain.toolDefs(): JSONArray {
     a.put(tool("send_later", "Send a text message later at a set time. Hour is 24 hour clock.", "name", "message", "hour", "minute"))
     a.put(tool("save_place", "Save the current location under a name such as shop, work or gym.", "place"))
     a.put(tool("remind_at_place", "Remind the user of something when they arrive at a saved place.", "place", "text"))
+    a.put(tool("call_me", "Phone the user from Jarvis's own number and speak a message to them. Use when the user says call me.", "message"))
     a.put(tool("suggest_replies", "Suggest three short replies to the last message Jarvis read out, and read them aloud."))
     a.put(tool("send_suggested_reply", "Send one of the suggested replies. Choice is one, two or three.", "choice"))
     a.put(tool("share_list", "Text the user's shopping or to-do list to a contact by SMS. List is shopping or todo. Name is the contact.", "list", "name"))

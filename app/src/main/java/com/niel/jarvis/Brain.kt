@@ -314,6 +314,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "remember_fact" -> rememberFact(args.optString("fact", ""))
             "forget_fact" -> forgetFact(args.optString("fact", ""))
             "look" -> look(args.optString("question", ""))
+            "call_me" -> Calls.callMe(ctx, args.optString("message"))
             "remember_person" -> People.remember(ctx, args.optString("name"), args.optString("details"))
             "find_person" -> People.find(ctx, args.optString("query"))
             "send_later" -> {
