@@ -208,6 +208,7 @@ class MainActivity : Activity() {
         root.addView(row, rowLp)
 
         setContentView(root)
+        firstRunSetup()
         requestPermissions(
             arrayOf(
                 Manifest.permission.READ_CONTACTS,
@@ -351,6 +352,21 @@ class MainActivity : Activity() {
             pendingUri = null
             reply("I could not open the camera.")
         }
+    }
+
+    /** Short walkthrough for someone opening Jarvis for the first time. */
+    private fun firstRunSetup() {
+        if (!prefs.getString("key", "").isNullOrEmpty() || prefs.getBoolean("setup_done", false)) return
+        AlertDialog.Builder(this)
+            .setTitle("Hi, I'm Jarvis")
+            .setMessage("Let's set me up.\n\n1. Tap Get a key, make a free Groq account and copy your API key.\n2. Come back, tap Enter key and paste it.\n3. Allow the permissions you want me to use.\n4. Tap the microphone and say: hi Jarvis.")
+            .setCancelable(true)
+            .setNeutralButton("Get a key") { _, _ ->
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://console.groq.com/keys")))
+            }
+            .setPositiveButton("Enter key") { _, _ -> prefs.edit().putBoolean("setup_done", true).apply(); promptKey(null) }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     private fun promptKey(after: (() -> Unit)?) {

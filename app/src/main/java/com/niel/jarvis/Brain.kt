@@ -208,6 +208,11 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
     // Results of the actions already carried out for the current request.
     private val doneResults = java.util.Collections.synchronizedList(ArrayList<String>())
 
+    private val allTools = false
+
+    private fun recentAsks(): String = (0 until history.length()).map { history.getJSONObject(it) }
+        .filter { it.optString("role") == "user" }.takeLast(2).joinToString(" ") { it.optString("content") }
+
     private fun runChat(key: String): String {
         doneResults.clear()
         if (model == null) model = pickModel(key)
@@ -219,9 +224,16 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             val body = JSONObject()
                 .put("model", model)
                 .put("max_tokens", 500)
-                .put("tools", toolDefs())
+                .put("tools", if (allTools) toolDefs() else ToolFilter.pick(toolDefs(), recentAsks()))
                 .put("messages", all)
-            val resp = http("https://api.groq.com/openai/v1/chat/completions", key, body.toString())
+            val url = "https://api.groq.com/openai/v1/chat/completions"
+            val resp = try {
+                http(url, key, body.toString())
+            } catch (e: Exception) {
+                // the model wanted a tool that was filtered out: try again with all of them
+                if (allTools || e.message?.startsWith("400") != true) throw e
+                http(url, key, body.put("tools", toolDefs()).toString())
+            }
             val m = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             val content = if (m.isNull("content")) "" else m.getString("content").trim()
             val calls = m.optJSONArray("tool_calls")
@@ -302,6 +314,14 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "remember_fact" -> rememberFact(args.optString("fact", ""))
             "forget_fact" -> forgetFact(args.optString("fact", ""))
             "look" -> look(args.optString("question", ""))
+            "remember_person" -> People.remember(ctx, args.optString("name"), args.optString("details"))
+            "find_person" -> People.find(ctx, args.optString("query"))
+            "send_later" -> {
+                val who = args.optString("name"); val number = findNumber(who)
+                if (number == null) "I could not find a number for $who." else Later.text(ctx, who, number, args.optString("message"), args.optDouble("hour", 0.0).toInt(), args.optDouble("minute", 0.0).toInt())
+            }
+            "save_place" -> Later.savePlace(ctx, args.optString("place"), currentLocation())
+            "remind_at_place" -> Later.remindAt(ctx, args.optString("place"), args.optString("text"))
             "scan_text", "scan_and_read", "read_text" -> look("SCAN:" + args.optString("translate_to", ""))
             "start_meeting", "record_meeting", "start_recording" -> MeetingService.start(ctx)
             "stop_meeting", "stop_recording" -> MeetingService.stop(ctx)
