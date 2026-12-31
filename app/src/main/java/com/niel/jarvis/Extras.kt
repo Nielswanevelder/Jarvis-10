@@ -46,7 +46,7 @@ object ToolFilter {
 private fun prefs(ctx: Context) = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
 private fun list(ctx: Context, key: String) = try { JSONArray(prefs(ctx).getString(key, "[]")) } catch (e: Exception) { JSONArray() }
 
-private fun alert(ctx: Context, title: String, text: String) {
+internal fun alert(ctx: Context, title: String, text: String) {
     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     nm.createNotificationChannel(NotificationChannel("jarvis_remind", "Jarvis reminders", NotificationManager.IMPORTANCE_HIGH))
     nm.notify((System.currentTimeMillis() % 100000).toInt(), Notification.Builder(ctx, "jarvis_remind")

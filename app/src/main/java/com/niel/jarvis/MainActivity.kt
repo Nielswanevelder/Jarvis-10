@@ -167,6 +167,25 @@ class MainActivity : Activity() {
         style(tradeBtn, 0xFF0F1D2C.toInt(), 0xFFDFF3FF.toInt(), 16)
         pair(chessBtn, tradeBtn)
 
+        val autoBtn = Button(this)
+        toggleStyle(autoBtn)
+        fun autoLabel() = if (AutoReply.isEnabled(this)) "Auto-reply: ON" else "Auto-reply: OFF"
+        autoBtn.text = autoLabel()
+        autoBtn.setOnClickListener {
+            val on = !AutoReply.isEnabled(this)
+            AutoReply.setFromCommand(this, if (on) "on" else "off")
+            autoBtn.text = autoLabel()
+            val missing = AutoReply.missingSmsPermissions(this)
+            if (on && missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 43)
+            if (on && NotifService.instance == null) {
+                Toast.makeText(this, "For WhatsApp, switch on Notification access for Jarvis.", Toast.LENGTH_LONG).show()
+                startActivity(android.content.Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            }
+        }
+        val autoLp = LinearLayout.LayoutParams(-1, px(48))
+        autoLp.setMargins(px(4), px(4), px(4), px(4))
+        root.addView(autoBtn, autoLp)
+
         val lineBtn = Button(this)
         lineBtn.text = "Jarvis phone line"
         lineBtn.setOnClickListener { Calls.setup(this) }

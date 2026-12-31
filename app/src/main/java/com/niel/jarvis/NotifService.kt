@@ -29,11 +29,17 @@ class NotifService : NotificationListenerService() {
         try { RuleQueue.onNotification(applicationContext, sbn) } catch (e: Exception) { }
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+    private val clearedByJarvis = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap?, reason: Int) {
+        if (clearedByJarvis.remove(sbn.key)) return
+        // only you (tap or swipe) or WhatsApp itself (you read or answered it) count as handled
+        if (reason != REASON_CLICK && reason != REASON_CANCEL && reason != REASON_CANCEL_ALL && reason != REASON_APP_CANCEL) return
         try { AutoReply.onNotificationRemoved(applicationContext, sbn) } catch (e: Exception) { }
     }
 
     fun markRead(sbn: StatusBarNotification) {
+        clearedByJarvis.add(sbn.key)
         val acts0 = sbn.notification.actions
         if (acts0 != null && acts0.any { it.remoteInputs != null && it.remoteInputs.isNotEmpty() }) {
             lastReplyable = sbn

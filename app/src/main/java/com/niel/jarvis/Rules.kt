@@ -103,6 +103,9 @@ object AutoReply {
             }
             s == "on" || s == "aan" || s == "true" -> {
                 val missing = missingSmsPermissions(ctx)
+                val e = prefs(ctx).edit()
+                prefs(ctx).all.keys.filter { it.startsWith("last_") }.forEach { e.remove(it) }
+                e.apply()
                 setEnabled(ctx, true)
                 if (missing.isEmpty()) "Answering service is on."
                 else "Answering service is on, but I still need SMS permission for texts. Allow it in settings."
@@ -131,16 +134,29 @@ object AutoReply {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         val reply = n.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() } ?: return
 
-        val key = "${sbn.packageName}|$title"
+        val key = chatKey(sbn)
         waActions[key] = reply
         onIncoming(ctx, CH_WA, key, title, text)
     }
 
     /** Notification gone = you opened, answered or dismissed that chat, so stay quiet. */
+    private fun chatKey(sbn: StatusBarNotification): String {
+        val t = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        return sbn.packageName + "|" + t.replace(Regex("\\s*\\(\\d+ [^)]*\\)"), "").trim()
+    }
+
+    /** If the app was restarted, find the chat's Reply button again in the notification shade. */
+    private fun findReply(key: String): Notification.Action? = try {
+        NotifService.instance?.activeNotifications?.filter { chatKey(it) == key }
+            ?.firstNotNullOfOrNull { n -> n.notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() } }
+    } catch (e: Exception) {
+        null
+    }
+
     fun onNotificationRemoved(ctx: Context, sbn: StatusBarNotification) {
         if (sbn.packageName !in WA_PACKAGES) return
         val title = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-        cancel(ctx, CH_WA, "${sbn.packageName}|$title")
+        cancel(ctx, CH_WA, chatKey(sbn))
     }
 
     /* ---------------- timer ---------------- */
@@ -169,14 +185,18 @@ object AutoReply {
 
     /** Runs when the 10 minutes are up. */
     fun fire(ctx: Context, channel: String, key: String, address: String, since: Long) {
+        cancel(ctx, channel, key) // clear the finished timer so the next message can start a new one
         if (!isEnabled(ctx)) return
         if (inCooldown(ctx, channel, key)) return
         val sent = when (channel) {
             CH_SMS -> if (userRepliedBySms(ctx, address, since)) false else sendSms(ctx, address)
-            CH_WA -> waActions.remove(key)?.let { sendWhatsApp(ctx, it) } ?: false
+            CH_WA -> (waActions.remove(key) ?: findReply(key))?.let { sendWhatsApp(ctx, it) } ?: false
             else -> false
         }
-        if (sent) markReplied(ctx, "$channel|$key")
+        if (sent) {
+            markReplied(ctx, "$channel|$key")
+            alert(ctx, "Answering service", "I sent your busy message to " + key.substringAfter('|'))
+        }
     }
 
     /* ---------------- internals ---------------- */
