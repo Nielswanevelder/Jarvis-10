@@ -120,6 +120,8 @@ class Speaker(
         val lang = item.lang
         if (lang != null) {
             tts.language = Locale.forLanguageTag(lang)
+        } else if (Lang.af && tts.isLanguageAvailable(Locale.forLanguageTag("af-ZA")) >= TextToSpeech.LANG_AVAILABLE) {
+            tts.language = Locale.forLanguageTag("af-ZA")
         } else {
             val v = ukVoice
             if (v != null) tts.voice = v else tts.language = Locale.UK

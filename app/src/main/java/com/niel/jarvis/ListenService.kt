@@ -188,6 +188,7 @@ class ListenService : Service() {
         }
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        Lang.listen(this, i)
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         listeningActive = true
         recognizer?.startListening(i)
