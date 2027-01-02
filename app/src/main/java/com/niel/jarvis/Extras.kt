@@ -18,7 +18,7 @@ import java.util.Calendar
 
 /** Sends only the tools that fit the request, so each call uses less of the Groq allowance. */
 object ToolFilter {
-    private val always = setOf("remember_fact", "open_app", "send_text", "call_contact", "reply_to_message", "set_alarm", "set_timer", "get_time", "web_search", "weather", "get_weather", "set_language", "catch_up", "morning_routine")
+    private val always = setOf("remember_fact", "open_app", "send_text", "call_contact", "reply_to_message", "set_alarm", "set_timer", "get_time", "web_search", "weather", "get_weather", "set_language", "catch_up", "morning_routine", "start_focus", "end_focus", "set_auto_reply", "homework_help", "bedtime_summary")
     private val synonyms = mapOf("dim" to "brightness", "louder" to "volume", "quieter" to "volume", "mute" to "volume", "silence" to "disturb", "silent" to "disturb",
         "quiet" to "disturb", "message" to "text", "sms" to "text", "song" to "music", "skip" to "music", "pause" to "music", "light" to "torch", "flashlight" to "torch",
         "met" to "person", "meet" to "person", "who" to "person", "when" to "remind", "picture" to "photo", "see" to "photo", "looking" to "photo", "meeting" to "meeting", "game" to "chess")

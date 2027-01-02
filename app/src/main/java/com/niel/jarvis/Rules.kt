@@ -165,6 +165,8 @@ object AutoReply {
         if (!isEnabled(ctx)) return
         if (text.startsWith(AutoReplyConfig.MARKER)) return // other auto-reply: avoid loops
         if (!isReplyable(channel, address)) return
+        Focus.noteSender(ctx, address)
+        if (Vips.contains(ctx, address)) return
         if (inCooldown(ctx, channel, key)) return
         // Timer already running for this chat? Keep it; don't restart on every new message.
         if (pendingIntent(ctx, channel, key, address, 0L, PendingIntent.FLAG_NO_CREATE) != null) return
@@ -248,7 +250,7 @@ object AutoReply {
             @Suppress("DEPRECATION")
             val sm = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java)
             else SmsManager.getDefault()
-            sm.sendMultipartTextMessage(address, null, sm.divideMessage(AutoReplyConfig.MESSAGE), null, null)
+            sm.sendMultipartTextMessage(address, null, sm.divideMessage(ReplyText.get(ctx)), null, null)
             true
         } catch (e: Exception) {
             Log.e(AutoReplyConfig.TAG, "SMS send failed", e); false
@@ -258,7 +260,7 @@ object AutoReply {
     private fun sendWhatsApp(ctx: Context, action: Notification.Action): Boolean = try {
         val inputs = action.remoteInputs
         val results = Bundle()
-        inputs.forEach { results.putCharSequence(it.resultKey, AutoReplyConfig.MESSAGE) }
+        inputs.forEach { results.putCharSequence(it.resultKey, ReplyText.get(ctx)) }
         val fill = Intent()
         RemoteInput.addResultsToIntent(inputs, fill, results)
         action.actionIntent.send(ctx, 0, fill)
@@ -703,6 +705,13 @@ internal fun Brain.toolDefs(): JSONArray {
     a.put(tool("morning_routine", "Use when the user says good morning: weather, meetings, messages, reminders, then music."))
     a.put(tool("catch_up", "Short summary of messages and notifications. Use for: what did I miss, catch me up."))
     a.put(tool("set_language", "Switch the language Jarvis listens and speaks in. Language is afrikaans or english (praat Afrikaans, praat Engels).", "language"))
+    a.put(tool("start_focus", "Focus or study mode: silence the phone, auto reply, and report who messaged afterwards. Reason is a word such as studying or in class.", "minutes?", "reason?"))
+    a.put(tool("end_focus", "Stop focus mode and say who messaged."))
+    a.put(tool("set_auto_reply", "Change what the answering service sends, for example I am driving. Use default to restore.", "message"))
+    a.put(tool("add_vip", "Add a person to the VIP list so they never get auto replies.", "name"))
+    a.put(tool("remove_vip", "Remove a person from the VIP list.", "name"))
+    a.put(tool("homework_help", "Photograph a homework question and explain it step by step."))
+    a.put(tool("bedtime_summary", "Use at bedtime: tomorrow's calendar, the next alarm and battery level."))
     a.put(tool("suggest_replies", "Suggest three short replies to the last message Jarvis read out, and read them aloud."))
     a.put(tool("send_suggested_reply", "Send one of the suggested replies. Choice is one, two or three.", "choice"))
     a.put(tool("share_list", "Text the user's shopping or to-do list to a contact by SMS. List is shopping or todo. Name is the contact.", "list", "name"))

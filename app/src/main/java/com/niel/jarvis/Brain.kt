@@ -314,6 +314,13 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
             "remember_fact" -> rememberFact(args.optString("fact", ""))
             "forget_fact" -> forgetFact(args.optString("fact", ""))
             "look" -> look(args.optString("question", ""))
+            "start_focus" -> Focus.start(ctx, args.optDouble("minutes", 60.0).toInt(), args.optString("reason"))
+            "end_focus" -> Focus.end(ctx)
+            "set_auto_reply" -> ReplyText.set(ctx, args.optString("message"))
+            "add_vip" -> Vips.add(ctx, args.optString("name"), findNumber(args.optString("name")))
+            "remove_vip" -> Vips.remove(ctx, args.optString("name"))
+            "homework_help" -> look("SCAN:__HELP__")
+            "bedtime_summary" -> calendarSummary() + " " + PhoneTools.nextAlarm(ctx) + " " + PhoneTools.batteryAndStorage(ctx)
             "morning_routine" -> morningRoutine()
             "catch_up" -> catchUp()
             "set_language" -> Lang.set(ctx, args.optString("language"))
@@ -1066,6 +1073,7 @@ class Brain(internal val ctx: Context, private val say: (String) -> Unit) {
         val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
         val lang = if (scan) question.removePrefix("SCAN:").trim() else ""
         val ask = when {
+            lang == "__HELP__" -> "This is a homework question. Explain how to solve it in short numbered steps a student can learn from, then give the answer. Use plain text that reads well aloud."
             scan && lang.isNotEmpty() -> "Read the text in this photo and translate it into $lang. Reply with only the translation."
             scan -> "Read all the text in this photo exactly as written. Reply with only the text. If there is none, say there is no text."
             question.isBlank() -> "Describe what you see."
